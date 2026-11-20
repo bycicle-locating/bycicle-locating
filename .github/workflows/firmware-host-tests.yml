@@ -40,3 +40,13 @@ jobs:
 
       - name: 运行提示音单测
         run: ./test_audio
+
+      - name: 编译 AT 行分类器测试
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror \
+            -I main -I main/modem \
+            test/host/test_at_parser.c main/modem/at_parser.c \
+            -o test_at_parser
+
+      - name: 运行 AT 行分类器测试
+        run: ./test_at_parser
