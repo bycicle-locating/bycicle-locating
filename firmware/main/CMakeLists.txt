@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "main.c"
         "app_types.c"
+        "dev_config.c"
         "proto/proto_encode.c"
         "track/ringbuf.c"
         "track/uploader.c"

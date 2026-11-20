@@ -12,6 +12,7 @@
 #include "app_types.h"
 #include "audio_out.h"
 #include "ble_status.h"
+#include "dev_config.h"
 #include "modem_at.h"
 #include "modem_gnss.h"
 #include "modem_mqtt.h"
@@ -25,9 +26,6 @@ static const char *TAG = "bkl";
 
 /* TODO(M1): 改为由构建注入（git describe --tags）或编译期宏，避免手工漏改。 */
 #define BKL_FIRMWARE_VERSION "0.1.0"
-
-#define BKL_NVS_NAMESPACE "bkl"
-#define BKL_NVS_KEY_DEVICE_ID "device_id"
 
 /* 自检用的 RAM 后端：即使 flash 还没分区好，也能验证缓冲与编码链路。 */
 #define BKL_SELFTEST_RECORDS 8
@@ -73,23 +71,6 @@ static bkl_publish_fn_t make_transport(void)
 {
     bkl_publish_fn_t t = { .publish = publish_via_log, .ctx = NULL };
     return t;
-}
-
-/* --- 设备身份：产线写入 NVS，缺失时用占位值以免刷机后直接不启动 --- */
-
-static void load_device_id(char *out, size_t cap)
-{
-    nvs_handle_t h;
-    if (nvs_open(BKL_NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
-        size_t len = cap;
-        if (nvs_get_str(h, BKL_NVS_KEY_DEVICE_ID, out, &len) == ESP_OK) {
-            nvs_close(h);
-            return;
-        }
-        nvs_close(h);
-    }
-    snprintf(out, cap, "BKL-0000-000000");
-    ESP_LOGW(TAG, "NVS 中没有 device_id，使用占位值 %s（产线未烧写？）", out);
 }
 
 #ifdef CONFIG_BKL_SELFTEST_ON_BOOT
@@ -138,8 +119,13 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(err);
 
-    char device_id[32];
-    load_device_id(device_id, sizeof(device_id));
+    bkl_dev_config_t dev_cfg;
+    esp_err_t cfg_err = bkl_dev_config_load(&dev_cfg);
+    if (cfg_err != ESP_OK) {
+        ESP_LOGE(TAG, "NVS 设备配置缺失或不完整（%s），请先运行 scripts/provision-device.py",
+                 esp_err_to_name(cfg_err));
+        return;
+    }
 
     bkl_ringbuf_io_t io = {
         .write = ram_write,
@@ -162,9 +148,9 @@ void app_main(void)
      */
     static char s_topic_telemetry[64];
     snprintf(s_topic_telemetry, sizeof(s_topic_telemetry),
-             "v1/device/%s/telemetry", device_id);
+             "v1/device/%s/telemetry", dev_cfg.device_id);
 
-    if (bkl_uploader_init(&s_uploader, device_id, BKL_FIRMWARE_VERSION,
+    if (bkl_uploader_init(&s_uploader, dev_cfg.device_id, BKL_FIRMWARE_VERSION,
                           s_topic_telemetry, make_transport(),
                           &s_ring, 10) != 0) {
         ESP_LOGE(TAG, "uploader 初始化失败");
@@ -187,7 +173,7 @@ void app_main(void)
         ESP_LOGW(TAG, "GNSS 未就绪");
     }
     bkl_ble_identity_t ble_id = {
-        .device_id = device_id,
+        .device_id = dev_cfg.device_id,
         .model = CONFIG_BKL_DEVICE_MODEL,
         .firmware = BKL_FIRMWARE_VERSION,
     };
