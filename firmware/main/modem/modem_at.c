@@ -165,7 +165,7 @@ static void reader_task(void *arg)
             char c = (char)chunk[i];
             if (c == '>') {
                 xSemaphoreTake(s_prompt_lock, portMAX_DELAY);
-                bool prompt = s_prompt_armed && s_prompt_prefix[0] == '\0';
+                bool prompt = s_prompt_armed;
                 xSemaphoreGive(s_prompt_lock);
                 if (prompt) {
                     xSemaphoreGive(s_prompt_sem);

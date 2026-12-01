@@ -18,6 +18,13 @@ menu "自行车定位设备"
         help
             生产必须 8883（TLS）。1883 只允许本地联调。
 
+    config BKL_MQTT_CA_PATH
+        string "MQTT CA 在模组 UFS 中的路径"
+        default "/mqtt-ca.pem"
+        help
+            固件把内置私有 CA 上传到该路径，EC800M 的 TLS 用它验证 broker。
+            路径只在模组内部使用，不需要与开发机文件系统一致。
+
     config BKL_SAMPLE_INTERVAL_S
         int "骑行采样间隔（秒）"
         range 5 600

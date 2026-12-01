@@ -34,6 +34,8 @@ idf_component_register(
         esp_timer
         driver
         esp_netif
+    EMBED_FILES
+        "certs/mqtt-ca.pem"
 )
 
 # driver 组件在 IDF 5.0/5.1 里包含 i2s_std，5.2+ 由 esp_driver_i2s 提供但 driver 仍做兼容转发，
