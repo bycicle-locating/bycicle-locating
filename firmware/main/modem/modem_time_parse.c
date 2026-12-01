@@ -4,6 +4,11 @@
 #include <stdio.h>
 #include <string.h>
 
+bool bkl_time_is_valid(int64_t epoch_s)
+{
+    return epoch_s >= BKL_TIME_MIN_VALID_S && epoch_s < BKL_TIME_MAX_VALID_S;
+}
+
 static int is_digit(char c)
 {
     return c >= '0' && c <= '9';
@@ -140,7 +145,7 @@ static int parse_datetime(const char *line, int64_t *epoch_s)
     int64_t epoch = days_from_civil(year, month, day) * 86400 +
                     (int64_t)hour * 3600 + (int64_t)minute * 60 + second -
                     (int64_t)tz_quarters * 900;
-    if (epoch < BKL_TIME_MIN_VALID_S || epoch > BKL_TIME_MAX_VALID_S) {
+    if (!bkl_time_is_valid(epoch)) {
         return -1;
     }
 
@@ -160,8 +165,7 @@ int bkl_time_parse_cclk(const char *line, int64_t *epoch_s)
 
 int bkl_time_format_cclk(int64_t epoch_s, char *out, size_t out_cap)
 {
-    if (out == NULL || out_cap == 0 ||
-        epoch_s < BKL_TIME_MIN_VALID_S || epoch_s > BKL_TIME_MAX_VALID_S) {
+    if (out == NULL || out_cap == 0 || !bkl_time_is_valid(epoch_s)) {
         return -1;
     }
 

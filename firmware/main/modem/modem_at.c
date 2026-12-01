@@ -368,8 +368,9 @@ esp_err_t bkl_at_init(int uart_num, int tx_gpio, int rx_gpio, int baud)
     return ESP_OK;
 }
 
-esp_err_t bkl_at_cmd(const char *cmd, const char *expect_prefix,
-                     char *out, size_t out_cap, uint32_t timeout_ms)
+static esp_err_t cmd_internal(const char *cmd, const char *expect_prefix,
+                              char *out, size_t out_cap, uint32_t timeout_ms,
+                              int attempts)
 {
     if (cmd == NULL) {
         return ESP_ERR_INVALID_ARG;
@@ -384,7 +385,7 @@ esp_err_t bkl_at_cmd(const char *cmd, const char *expect_prefix,
     esp_err_t result = ESP_ERR_TIMEOUT;
     TickType_t start = xTaskGetTickCount();
 
-    for (int attempt = 0; attempt < 2; attempt++) {
+    for (int attempt = 0; attempt < attempts; attempt++) {
         while (xSemaphoreTake(s_resp_sem, 0) == pdTRUE) {
         }
         begin_command(expect_prefix);
@@ -421,6 +422,18 @@ esp_err_t bkl_at_cmd(const char *cmd, const char *expect_prefix,
                  (long long)((xTaskGetTickCount() - start) * portTICK_PERIOD_MS));
     }
     return result;
+}
+
+esp_err_t bkl_at_cmd(const char *cmd, const char *expect_prefix,
+                     char *out, size_t out_cap, uint32_t timeout_ms)
+{
+    return cmd_internal(cmd, expect_prefix, out, out_cap, timeout_ms, 2);
+}
+
+esp_err_t bkl_at_cmd_once(const char *cmd, const char *expect_prefix,
+                          char *out, size_t out_cap, uint32_t timeout_ms)
+{
+    return cmd_internal(cmd, expect_prefix, out, out_cap, timeout_ms, 1);
 }
 
 esp_err_t bkl_at_expect(const char *expect_prefix, char *out, size_t out_cap,

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -10,7 +11,10 @@
 
 /* 早于 2020-01-01 的时间视为模组默认值（常见 1980/2000），不用于 TLS 校验。 */
 #define BKL_TIME_MIN_VALID_S 1577836800LL
-#define BKL_TIME_MAX_VALID_S 4102444800LL /* 2100-01-01 */
+#define BKL_TIME_MAX_VALID_S 4102444800LL /* 2100-01-01；上界不含 */
+
+/* 时间是否落在 [2020-01-01, 2100-01-01) 内。 */
+bool bkl_time_is_valid(int64_t epoch_s);
 
 /* 接受 "+QLTS: \"yy/MM/dd,hh:mm:ss±zz[,dst]\"" 或 "+CCLK: ..."；
  * 也接受不带前缀/引号的同类日期串。±zz 为 15 分钟时区步长。

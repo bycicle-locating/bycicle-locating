@@ -63,6 +63,21 @@ int main(void)
     CHECK(bkl_time_format_cclk(1796124030LL, buf, 5) == -1);
     CHECK(bkl_time_format_cclk(1796124030LL, NULL, sizeof(buf)) == -1);
 
+    /* 有效窗口 [2020-01-01, 2100-01-01) */
+    CHECK(bkl_time_is_valid(1796124030LL));
+    CHECK(bkl_time_is_valid(BKL_TIME_MIN_VALID_S));
+    CHECK(!bkl_time_is_valid(BKL_TIME_MIN_VALID_S - 1));
+    CHECK(!bkl_time_is_valid(BKL_TIME_MAX_VALID_S));
+    CHECK(!bkl_time_is_valid(BKL_TIME_MAX_VALID_S + 1));
+    CHECK(!bkl_time_is_valid(0));
+    CHECK(!bkl_time_is_valid(-1));
+    CHECK(bkl_time_format_cclk(BKL_TIME_MAX_VALID_S, buf, sizeof(buf)) == -1);
+
+    e = 0;
+    CHECK(bkl_time_parse_qlts("+QLTS: \"2099/12/31,23:59:59+00\"", &e) == 0);
+    CHECK(e == BKL_TIME_MAX_VALID_S - 1);
+    CHECK(bkl_time_parse_qlts("+QLTS: \"2100/01/01,00:00:00+00\"", &e) == -1);
+
     if (g_failures == 0) {
         printf("time parser tests passed\n");
         return 0;

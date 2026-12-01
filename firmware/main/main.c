@@ -180,16 +180,6 @@ void app_main(void)
     if (bkl_gnss_init() != ESP_OK) {
         ESP_LOGW(TAG, "GNSS 未就绪");
     }
-    if (bkl_at_ready()) {
-        esp_err_t time_err = bkl_time_sync(10000);
-        if (time_err == ESP_OK) {
-            ESP_LOGI(TAG, "time valid %lld", (long long)bkl_time_now_s());
-        } else {
-            ESP_LOGW(TAG, "time invalid（%s），TLS/MQTT 不应启动", esp_err_to_name(time_err));
-        }
-    } else {
-        ESP_LOGW(TAG, "AT 未就绪，跳过时间同步");
-    }
     bkl_ble_identity_t ble_id = {
         .device_id = dev_cfg.device_id,
         .model = CONFIG_BKL_DEVICE_MODEL,
@@ -215,6 +205,19 @@ void app_main(void)
         ESP_LOGE(TAG, "提示音自检：未播出（%s）", esp_err_to_name(audio_err));
     }
 #endif
+
+    /* 时间门放在外设初始化之后：网络时间不可用时不要拖慢 BLE/NFC/提示音。
+     * MQTT 连接路径会用更长的预算重试（见 modem_mqtt）。 */
+    if (bkl_at_ready()) {
+        esp_err_t time_err = bkl_time_sync(10000);
+        if (time_err == ESP_OK) {
+            ESP_LOGI(TAG, "time valid %lld", (long long)bkl_time_now_s());
+        } else {
+            ESP_LOGW(TAG, "time invalid（%s），TLS/MQTT 不应启动", esp_err_to_name(time_err));
+        }
+    } else {
+        ESP_LOGW(TAG, "AT 未就绪，跳过时间同步");
+    }
 
     ESP_LOGW(TAG, "M0 骨架：采样/AT/GNSS/BLE 均为桩实现，见 docs/roadmap.md 的 M1");
 

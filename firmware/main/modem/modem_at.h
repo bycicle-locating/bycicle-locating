@@ -40,6 +40,10 @@ esp_err_t bkl_at_init(int uart_num, int tx_gpio, int rx_gpio, int baud);
 esp_err_t bkl_at_cmd(const char *cmd, const char *expect_prefix,
                      char *out, size_t out_cap, uint32_t timeout_ms);
 
+/* 同上，但超时不重试。时间门这类有总预算的调用使用。 */
+esp_err_t bkl_at_cmd_once(const char *cmd, const char *expect_prefix,
+                          char *out, size_t out_cap, uint32_t timeout_ms);
+
 /* 不发送命令，等一条匹配行及其终端 OK。用于两段式命令写完后等回执
  * （+QMTPUB / +QFUPL）。 */
 esp_err_t bkl_at_expect(const char *expect_prefix, char *out, size_t out_cap,

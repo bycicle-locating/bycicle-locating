@@ -2,8 +2,10 @@
 
 #include <stdbool.h>
 #include <stdio.h>
+#include <sys/time.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -14,25 +16,27 @@
 static const char *TAG = "bkl.time";
 
 /*
- * 时间来源顺序（见《ECx00x&EG800K&EG810M&EG91xN&EG915K&EG950A Series AT Commands Manual》
- * 的时间章节；随附版本未入库，章节号待按采购版本补齐）：
- *   AT+QLTS=2                       网络侧 UTC
- *   AT+CCLK?                        模组时钟（网络同步后的本地时间）
- *   AT+CCLK="yy/MM/dd,hh:mm:ss±zz"  用 GNSS UTC 回写模组时钟
- * 模组 TLS 栈用自身时钟校验 broker 证书，所以 GNSS 回退必须写回成功。
+ * 时间来源顺序（Quectel AT 手册的时间章节；随附版本未入库，章节号待按采购
+ * 版本补齐）：
+ *   AT+QLTS=2   网络同步后的本地时间（带 ±zz），换算成 UTC
+ *   AT+CCLK?    模组时钟（通常已被网络同步）
+ *   GNSS UTC → AT+CCLK 回写模组时钟
+ *
+ * 模组 TLS 栈用自身 RTC 校验 broker 证书，所以每次成功都必须把 UTC 写回
+ * CCLK；写回失败就不能让 TLS 启动。
  */
 
 static portMUX_TYPE s_time_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool s_valid;
 static int64_t s_epoch_s;
-static TickType_t s_tick_at_sync;
+static int64_t s_us_at_sync;
 
 static void store_time(int64_t epoch_s)
 {
-    TickType_t now = xTaskGetTickCount();
+    int64_t now_us = esp_timer_get_time();
     taskENTER_CRITICAL(&s_time_lock);
     s_epoch_s = epoch_s;
-    s_tick_at_sync = now;
+    s_us_at_sync = now_us;
     s_valid = true;
     taskEXIT_CRITICAL(&s_time_lock);
 }
@@ -42,15 +46,14 @@ int64_t bkl_time_now_s(void)
     taskENTER_CRITICAL(&s_time_lock);
     bool valid = s_valid;
     int64_t epoch = s_epoch_s;
-    TickType_t then = s_tick_at_sync;
+    int64_t then_us = s_us_at_sync;
     taskEXIT_CRITICAL(&s_time_lock);
 
     if (!valid) {
         return 0;
     }
-    TickType_t now = xTaskGetTickCount();
-    int64_t elapsed_ms = (int64_t)(now - then) * portTICK_PERIOD_MS;
-    return epoch + elapsed_ms / 1000;
+    int64_t elapsed_us = esp_timer_get_time() - then_us;
+    return epoch + elapsed_us / 1000000;
 }
 
 static esp_err_t set_module_clock(int64_t epoch_s)
@@ -65,45 +68,100 @@ static esp_err_t set_module_clock(int64_t epoch_s)
     if (n < 0 || (size_t)n >= sizeof(cmd)) {
         return ESP_ERR_INVALID_SIZE;
     }
-    return bkl_at_cmd(cmd, "OK", NULL, 0, 2000);
+    return bkl_at_cmd_once(cmd, "OK", NULL, 0, 2000);
+}
+
+static esp_err_t accept_time(int64_t epoch_s, const char *source)
+{
+    if (!bkl_time_is_valid(epoch_s)) {
+        ESP_LOGW(TAG, "%s 时间超出合理范围: %lld", source, (long long)epoch_s);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+
+    esp_err_t err = set_module_clock(epoch_s);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "%s 时间有效，但写入模组时钟失败（%s），TLS 不能安全启动",
+                 source, esp_err_to_name(err));
+        return err;
+    }
+
+    store_time(epoch_s);
+    struct timeval tv = { .tv_sec = (time_t)epoch_s, .tv_usec = 0 };
+    (void)settimeofday(&tv, NULL);
+
+    ESP_LOGI(TAG, "time from %s: %lld", source, (long long)epoch_s);
+    return ESP_OK;
+}
+
+static uint32_t remaining_ms(uint32_t total_ms, TickType_t start)
+{
+    uint32_t elapsed = (uint32_t)((xTaskGetTickCount() - start) * portTICK_PERIOD_MS);
+    return elapsed < total_ms ? total_ms - elapsed : 0;
 }
 
 esp_err_t bkl_time_sync(uint32_t timeout_ms)
 {
+    TickType_t start = xTaskGetTickCount();
     char line[BKL_AT_LINE_MAX];
     int64_t epoch = 0;
 
-    if (bkl_at_cmd("AT+QLTS=2", "+QLTS:", line, sizeof(line), timeout_ms) == ESP_OK &&
-        bkl_time_parse_qlts(line, &epoch) == 0) {
-        store_time(epoch);
-        ESP_LOGI(TAG, "time from QLTS: %lld", (long long)epoch);
-        return ESP_OK;
+    uint32_t budget = remaining_ms(timeout_ms, start);
+    if (budget == 0) {
+        return ESP_ERR_TIMEOUT;
+    }
+    line[0] = '\0';
+    esp_err_t qerr = bkl_at_cmd_once("AT+QLTS=2", "+QLTS:", line, sizeof(line), budget);
+    if (qerr == ESP_OK) {
+        if (bkl_time_parse_qlts(line, &epoch) == 0) {
+            esp_err_t err = accept_time(epoch, "QLTS");
+            if (err == ESP_OK) {
+                return ESP_OK;
+            }
+        } else {
+            ESP_LOGW(TAG, "QLTS 解析失败: %s", line);
+        }
+    } else {
+        ESP_LOGW(TAG, "QLTS 查询失败（%s）: %s", esp_err_to_name(qerr), line);
     }
 
+    budget = remaining_ms(timeout_ms, start);
+    if (budget == 0) {
+        return ESP_ERR_TIMEOUT;
+    }
     epoch = 0;
-    if (bkl_at_cmd("AT+CCLK?", "+CCLK:", line, sizeof(line), timeout_ms) == ESP_OK &&
-        bkl_time_parse_cclk(line, &epoch) == 0) {
-        store_time(epoch);
-        ESP_LOGI(TAG, "time from CCLK: %lld", (long long)epoch);
-        return ESP_OK;
+    line[0] = '\0';
+    esp_err_t cerr = bkl_at_cmd_once("AT+CCLK?", "+CCLK:", line, sizeof(line), budget);
+    if (cerr == ESP_OK) {
+        if (bkl_time_parse_cclk(line, &epoch) == 0) {
+            esp_err_t err = accept_time(epoch, "CCLK");
+            if (err == ESP_OK) {
+                return ESP_OK;
+            }
+        } else {
+            ESP_LOGW(TAG, "CCLK 解析失败: %s", line);
+        }
+    } else {
+        ESP_LOGW(TAG, "CCLK 查询失败（%s）: %s", esp_err_to_name(cerr), line);
     }
 
-    TickType_t start = xTaskGetTickCount();
-    do {
+    for (;;) {
+        budget = remaining_ms(timeout_ms, start);
+        if (budget == 0) {
+            break;
+        }
+
         bkl_gnss_fix_t fix;
         esp_err_t err = bkl_gnss_read(&fix);
-        if (err == ESP_OK && fix.valid && fix.sample.ts_s > 0) {
-            if (set_module_clock(fix.sample.ts_s) != ESP_OK) {
-                ESP_LOGE(TAG, "GNSS UTC 有效但写入模组时钟失败，TLS 不能安全启动");
-                return ESP_ERR_INVALID_RESPONSE;
+        if (err == ESP_OK && fix.valid && bkl_time_is_valid(fix.sample.ts_s)) {
+            if (accept_time(fix.sample.ts_s, "GNSS") == ESP_OK) {
+                return ESP_OK;
             }
-            store_time(fix.sample.ts_s);
-            ESP_LOGI(TAG, "time from GNSS: %lld", (long long)fix.sample.ts_s);
-            return ESP_OK;
         }
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    } while ((uint32_t)((xTaskGetTickCount() - start) * portTICK_PERIOD_MS) < timeout_ms);
 
-    ESP_LOGW(TAG, "time unavailable after %u ms", (unsigned)timeout_ms);
+        uint32_t sleep_ms = budget < 1000 ? budget : 1000;
+        vTaskDelay(pdMS_TO_TICKS(sleep_ms));
+    }
+
+    ESP_LOGW(TAG, "time unavailable within %u ms", (unsigned)timeout_ms);
     return ESP_ERR_TIMEOUT;
 }
