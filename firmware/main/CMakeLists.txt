@@ -12,6 +12,8 @@ idf_component_register(
         "modem/modem_at.c"
         "modem/modem_mqtt.c"
         "modem/modem_gnss.c"
+        "modem/modem_time.c"
+        "modem/modem_time_parse.c"
         "ble/ble_status.c"
         "nfc/st25dv.c"
         "power/power_mgr.c"

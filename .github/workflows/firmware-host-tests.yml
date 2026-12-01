@@ -50,3 +50,13 @@ jobs:
 
       - name: 运行 AT 行分类器测试
         run: ./test_at_parser
+
+      - name: 编译时间解析测试
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror \
+            -I main -I main/modem \
+            test/host/test_modem_time.c main/modem/modem_time_parse.c \
+            -o test_modem_time
+
+      - name: 运行时间解析测试
+        run: ./test_modem_time

@@ -16,6 +16,7 @@
 #include "modem_at.h"
 #include "modem_gnss.h"
 #include "modem_mqtt.h"
+#include "modem_time.h"
 #include "power_mgr.h"
 #include "proto_encode.h"
 #include "ringbuf.h"
@@ -171,6 +172,16 @@ void app_main(void)
     }
     if (bkl_gnss_init() != ESP_OK) {
         ESP_LOGW(TAG, "GNSS 未就绪");
+    }
+    if (bkl_at_ready()) {
+        esp_err_t time_err = bkl_time_sync(10000);
+        if (time_err == ESP_OK) {
+            ESP_LOGI(TAG, "time valid %lld", (long long)bkl_time_now_s());
+        } else {
+            ESP_LOGW(TAG, "time invalid（%s），TLS/MQTT 不应启动", esp_err_to_name(time_err));
+        }
+    } else {
+        ESP_LOGW(TAG, "AT 未就绪，跳过时间同步");
     }
     bkl_ble_identity_t ble_id = {
         .device_id = dev_cfg.device_id,

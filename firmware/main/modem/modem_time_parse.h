@@ -1,0 +1,23 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+/*
+ * 纯时间解析：把 EC800M 的 +QLTS / +CCLK 响应换算成 UTC epoch 秒。
+ * 不依赖 ESP-IDF，可在主机单测（与 docs/protocol.md 的“时间一律 UTC”一致）。
+ */
+
+/* 早于 2020-01-01 的时间视为模组默认值（常见 1980/2000），不用于 TLS 校验。 */
+#define BKL_TIME_MIN_VALID_S 1577836800LL
+#define BKL_TIME_MAX_VALID_S 4102444800LL /* 2100-01-01 */
+
+/* 接受 "+QLTS: \"yy/MM/dd,hh:mm:ss±zz[,dst]\"" 或 "+CCLK: ..."；
+ * 也接受不带前缀/引号的同类日期串。±zz 为 15 分钟时区步长。
+ * 返回 0 成功；-1 格式错误、字段越界或时间不在合理范围。 */
+int bkl_time_parse_qlts(const char *line, int64_t *epoch_s);
+int bkl_time_parse_cclk(const char *line, int64_t *epoch_s);
+
+/* UTC epoch → "yy/MM/dd,hh:mm:ss+00"（AT+CCLK 参数，不含外层引号）。
+ * 返回 0 成功；-1 参数错误、时间无效或 out 太小。 */
+int bkl_time_format_cclk(int64_t epoch_s, char *out, size_t out_cap);
