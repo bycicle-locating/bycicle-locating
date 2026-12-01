@@ -20,6 +20,7 @@
 #include "power_mgr.h"
 #include "proto_encode.h"
 #include "ringbuf.h"
+#include "seq_store.h"
 #include "st25dv.h"
 #include "uploader.h"
 
@@ -125,6 +126,12 @@ void app_main(void)
     if (cfg_err != ESP_OK) {
         ESP_LOGE(TAG, "NVS 设备配置缺失或不完整（%s），请先运行 scripts/provision-device.py",
                  esp_err_to_name(cfg_err));
+        return;
+    }
+
+    esp_err_t seq_err = bkl_seq_init();
+    if (seq_err != ESP_OK) {
+        ESP_LOGE(TAG, "seq 持久化未就绪（%s），停止启动", esp_err_to_name(seq_err));
         return;
     }
 

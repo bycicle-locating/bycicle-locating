@@ -6,6 +6,8 @@ idf_component_register(
         "proto/proto_encode.c"
         "track/ringbuf.c"
         "track/uploader.c"
+        "track/seq_core.c"
+        "track/seq_store.c"
         "audio/tone_gen.c"
         "audio/audio_out.c"
         "modem/at_parser.c"

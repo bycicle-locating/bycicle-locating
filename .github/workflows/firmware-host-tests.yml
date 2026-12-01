@@ -60,3 +60,13 @@ jobs:
 
       - name: 运行时间解析测试
         run: ./test_modem_time
+
+      - name: 编译 seq 持久化核心测试
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror \
+            -I main -I main/track \
+            test/host/test_seq_core.c main/track/seq_core.c \
+            -o test_seq_core
+
+      - name: 运行 seq 持久化核心测试
+        run: ./test_seq_core
