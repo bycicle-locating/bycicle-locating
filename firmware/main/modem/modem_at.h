@@ -40,6 +40,19 @@ esp_err_t bkl_at_init(int uart_num, int tx_gpio, int rx_gpio, int baud);
 esp_err_t bkl_at_cmd(const char *cmd, const char *expect_prefix,
                      char *out, size_t out_cap, uint32_t timeout_ms);
 
+/* 不发送命令，等一条匹配行及其终端 OK。用于两段式命令写完后等回执
+ * （+QMTPUB / +QFUPL）。 */
+esp_err_t bkl_at_expect(const char *expect_prefix, char *out, size_t out_cap,
+                        uint32_t timeout_ms);
+
+/* 两段式命令：发送 cmd，等提示符（'>'，或 prompt_line 指定的整行，
+ * 如 QFUPL 的 CONNECT），写裸数据，再等 expect_final 行与终端 OK。
+ * 整个序列持有命令锁，避免其它 AT 命令插进提示符与载荷之间。 */
+esp_err_t bkl_at_upload(const char *cmd, const char *prompt_line,
+                        const void *data, size_t len,
+                        const char *expect_final, char *out, size_t out_cap,
+                        uint32_t timeout_ms);
+
 /* 注册 URC 处理器，可多次调用。 */
 esp_err_t bkl_at_register_urc(bkl_urc_handler_t handler, void *ctx);
 

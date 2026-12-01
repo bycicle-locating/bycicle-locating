@@ -65,6 +65,56 @@ int bkl_at_line_acc_feed(bkl_at_line_acc_t *acc, char c, char *out, size_t out_c
     return 0;
 }
 
+void bkl_at_state_begin(bkl_at_cmd_state_t *st, bool expect_ok)
+{
+    if (st == NULL) {
+        return;
+    }
+    st->pending = true;
+    st->expect_ok = expect_ok;
+    st->have_match = false;
+    st->ok_seen = false;
+}
+
+bkl_at_action_t bkl_at_state_step(bkl_at_cmd_state_t *st, bkl_at_line_kind_t kind,
+                                  bool matches_prefix)
+{
+    if (st == NULL) {
+        return BKL_AT_ACTION_IGNORE;
+    }
+    if (!st->pending) {
+        return kind == BKL_AT_LINE_URC ? BKL_AT_ACTION_URC : BKL_AT_ACTION_IGNORE;
+    }
+
+    if (kind == BKL_AT_LINE_ERROR) {
+        st->pending = false;
+        return BKL_AT_ACTION_ERROR;
+    }
+
+    if (matches_prefix && kind != BKL_AT_LINE_OK) {
+        st->have_match = true;
+        if (st->ok_seen) {
+            st->pending = false;
+            return BKL_AT_ACTION_COMPLETE;
+        }
+        return BKL_AT_ACTION_MATCH;
+    }
+
+    if (kind == BKL_AT_LINE_OK) {
+        if (st->expect_ok || st->have_match) {
+            st->pending = false;
+            return BKL_AT_ACTION_COMPLETE;
+        }
+        st->ok_seen = true;
+        return BKL_AT_ACTION_IGNORE;
+    }
+
+    if (kind == BKL_AT_LINE_URC) {
+        return BKL_AT_ACTION_URC;
+    }
+    return BKL_AT_ACTION_IGNORE;
+}
+
 bkl_at_line_kind_t bkl_at_classify_line(const char *line, const char *expect_prefix)
 {
     if (line == NULL) {

@@ -14,10 +14,11 @@ static const char *TAG = "bkl.at";
 #define BKL_AT_URC_MAX 4
 #define BKL_AT_READ_CHUNK 256
 #define BKL_AT_PROBE_TIMEOUT_MS 2000
+#define BKL_AT_STALE_MS 3000
 
 static int s_uart_num = -1;
 static bool s_uart_ready;
-static bool s_modem_ready;
+static volatile bool s_modem_ready;
 
 /* 串行化调用方；响应状态由 s_state_lock 保护。 */
 static SemaphoreHandle_t s_cmd_lock;
@@ -33,14 +34,22 @@ static size_t s_urc_count;
 static portMUX_TYPE s_acc_lock = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool s_acc_reset_req;
 
+/* 两段式命令的提示符：'>' 或一行（例如 QFUPL 的 CONNECT）。 */
+static SemaphoreHandle_t s_prompt_lock;
+static SemaphoreHandle_t s_prompt_sem;
+static bool s_prompt_armed;
+static char s_prompt_prefix[BKL_AT_LINE_MAX];
+
 static struct {
-    bool pending;
+    bkl_at_cmd_state_t state;
+    bkl_at_action_t result;
     const char *expect_prefix;
-    bool got_line;
-    bool got_ok;
-    bool got_error;
     char line[BKL_AT_LINE_MAX];
 } s_cmd_state;
+
+/* 超时后短暂丢弃迟到的响应行，避免被当成 URC 分发。 */
+static char s_stale_prefix[BKL_AT_LINE_MAX];
+static TickType_t s_stale_until;
 
 static const char *skip_ws(const char *s)
 {
@@ -91,33 +100,45 @@ static void dispatch_urc(const char *line)
 static void handle_line(const char *line)
 {
     bkl_at_line_kind_t kind = bkl_at_classify_line(line, NULL);
-    bool consumed = false;
+    bool matches = false;
+    bkl_at_action_t action;
 
     xSemaphoreTake(s_state_lock, portMAX_DELAY);
-    if (s_cmd_state.pending &&
-        !s_cmd_state.got_line && !s_cmd_state.got_ok && !s_cmd_state.got_error) {
-        if (line_matches(line, s_cmd_state.expect_prefix)) {
-            copy_state_line(line);
-            s_cmd_state.got_line = true;
-            consumed = true;
-        } else if (kind == BKL_AT_LINE_OK &&
-                   (s_cmd_state.expect_prefix == NULL ||
-                    s_cmd_state.expect_prefix[0] == '\0' ||
-                    strcmp(s_cmd_state.expect_prefix, "OK") == 0)) {
-            copy_state_line(line);
-            s_cmd_state.got_ok = true;
-            consumed = true;
-        } else if (kind == BKL_AT_LINE_ERROR) {
-            copy_state_line(line);
-            s_cmd_state.got_error = true;
-            consumed = true;
+    if (!s_cmd_state.state.pending) {
+        if (s_stale_prefix[0] != '\0') {
+            bool expired = (int32_t)(xTaskGetTickCount() - s_stale_until) >= 0;
+            bool stale_match = kind == BKL_AT_LINE_URC &&
+                               line_matches(line, s_stale_prefix);
+            if (expired || stale_match) {
+                s_stale_prefix[0] = '\0';
+                if (stale_match) {
+                    xSemaphoreGive(s_state_lock);
+                    return;
+                }
+            }
         }
+    } else if (!s_cmd_state.state.expect_ok && s_cmd_state.expect_prefix != NULL) {
+        matches = line_matches(line, s_cmd_state.expect_prefix);
+    }
+
+    action = bkl_at_state_step(&s_cmd_state.state, kind, matches);
+
+    if (action == BKL_AT_ACTION_MATCH) {
+        copy_state_line(line);
+    } else if (action == BKL_AT_ACTION_COMPLETE) {
+        if (matches || s_cmd_state.line[0] == '\0') {
+            copy_state_line(line);
+        }
+        s_cmd_state.result = action;
+    } else if (action == BKL_AT_ACTION_ERROR) {
+        copy_state_line(line);
+        s_cmd_state.result = action;
     }
     xSemaphoreGive(s_state_lock);
 
-    if (consumed) {
+    if (action == BKL_AT_ACTION_COMPLETE || action == BKL_AT_ACTION_ERROR) {
         xSemaphoreGive(s_resp_sem);
-    } else if (kind == BKL_AT_LINE_URC) {
+    } else if (action == BKL_AT_ACTION_URC) {
         dispatch_urc(line);
     }
 }
@@ -141,9 +162,28 @@ static void reader_task(void *arg)
                 bkl_at_line_acc_reset(&acc);
             }
 
-            int r = bkl_at_line_acc_feed(&acc, (char)chunk[i], line, sizeof(line));
+            char c = (char)chunk[i];
+            if (c == '>') {
+                xSemaphoreTake(s_prompt_lock, portMAX_DELAY);
+                bool prompt = s_prompt_armed && s_prompt_prefix[0] == '\0';
+                xSemaphoreGive(s_prompt_lock);
+                if (prompt) {
+                    xSemaphoreGive(s_prompt_sem);
+                    continue;
+                }
+            }
+
+            int r = bkl_at_line_acc_feed(&acc, c, line, sizeof(line));
             if (r == 1) {
-                handle_line(line);
+                xSemaphoreTake(s_prompt_lock, portMAX_DELAY);
+                bool prompt = s_prompt_armed && s_prompt_prefix[0] != '\0' &&
+                              line_matches(line, s_prompt_prefix);
+                xSemaphoreGive(s_prompt_lock);
+                if (prompt) {
+                    xSemaphoreGive(s_prompt_sem);
+                } else {
+                    handle_line(line);
+                }
             } else if (r < 0) {
                 ESP_LOGW(TAG, "AT line dropped (too long)");
             }
@@ -158,19 +198,131 @@ static void request_acc_reset(void)
     taskEXIT_CRITICAL(&s_acc_lock);
 }
 
+static esp_err_t write_raw(const void *data, size_t len)
+{
+    const uint8_t *p = data;
+    size_t off = 0;
+    while (off < len) {
+        int n = uart_write_bytes(s_uart_num, (const char *)p + off, len - off);
+        if (n < 0) {
+            return ESP_FAIL;
+        }
+        if (n == 0) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+        off += (size_t)n;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t send_cmd(const char *cmd)
+{
+    esp_err_t err = write_raw(cmd, strlen(cmd));
+    if (err == ESP_OK) {
+        err = write_raw("\r\n", 2);
+    }
+    return err;
+}
+
+static void begin_command(const char *expect_prefix)
+{
+    bool expect_ok = expect_prefix == NULL || expect_prefix[0] == '\0' ||
+                     strcmp(expect_prefix, "OK") == 0;
+
+    xSemaphoreTake(s_state_lock, portMAX_DELAY);
+    s_cmd_state.expect_prefix = expect_ok ? NULL : expect_prefix;
+    s_cmd_state.line[0] = '\0';
+    s_cmd_state.result = BKL_AT_ACTION_IGNORE;
+    s_stale_prefix[0] = '\0';
+    bkl_at_state_begin(&s_cmd_state.state, expect_ok);
+    xSemaphoreGive(s_state_lock);
+}
+
+static void abort_command(void)
+{
+    xSemaphoreTake(s_state_lock, portMAX_DELAY);
+    s_cmd_state.state.pending = false;
+    if (!s_cmd_state.state.expect_ok && s_cmd_state.expect_prefix != NULL &&
+        s_cmd_state.expect_prefix[0] != '\0') {
+        size_t n = strlen(s_cmd_state.expect_prefix);
+        if (n >= sizeof(s_stale_prefix)) {
+            n = sizeof(s_stale_prefix) - 1;
+        }
+        memcpy(s_stale_prefix, s_cmd_state.expect_prefix, n);
+        s_stale_prefix[n] = '\0';
+        s_stale_until = xTaskGetTickCount() + pdMS_TO_TICKS(BKL_AT_STALE_MS);
+    }
+    s_cmd_state.expect_prefix = NULL;
+    xSemaphoreGive(s_state_lock);
+}
+
+static esp_err_t wait_result(uint32_t timeout_ms, char *out, size_t out_cap)
+{
+    TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
+
+    for (;;) {
+        TickType_t remaining = deadline - xTaskGetTickCount();
+        if ((int32_t)remaining <= 0) {
+            return ESP_ERR_TIMEOUT;
+        }
+        if (xSemaphoreTake(s_resp_sem, remaining) != pdTRUE) {
+            return ESP_ERR_TIMEOUT;
+        }
+
+        bkl_at_action_t result;
+        char line[BKL_AT_LINE_MAX];
+        xSemaphoreTake(s_state_lock, portMAX_DELAY);
+        result = s_cmd_state.result;
+        memcpy(line, s_cmd_state.line, sizeof(line));
+        if (result == BKL_AT_ACTION_COMPLETE || result == BKL_AT_ACTION_ERROR) {
+            s_cmd_state.expect_prefix = NULL;
+        }
+        xSemaphoreGive(s_state_lock);
+
+        if (result != BKL_AT_ACTION_COMPLETE && result != BKL_AT_ACTION_ERROR) {
+            continue; /* 迟到/伪信号，继续等 */
+        }
+        if (out != NULL && out_cap > 0) {
+            size_t n = strlen(line);
+            if (n >= out_cap) {
+                n = out_cap - 1;
+            }
+            memcpy(out, line, n);
+            out[n] = '\0';
+        }
+        if (result == BKL_AT_ACTION_COMPLETE) {
+            s_modem_ready = true;
+            return ESP_OK;
+        }
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+}
+
 esp_err_t bkl_at_init(int uart_num, int tx_gpio, int rx_gpio, int baud)
 {
     if (uart_num < 0 || baud <= 0) {
         return ESP_ERR_INVALID_ARG;
     }
     if (s_uart_ready) {
-        return s_modem_ready ? ESP_OK : ESP_ERR_INVALID_STATE;
+        if (s_modem_ready) {
+            return ESP_OK;
+        }
+        esp_err_t err = bkl_at_cmd("AT", "OK", NULL, 0, BKL_AT_PROBE_TIMEOUT_MS);
+        if (err == ESP_OK) {
+            (void)bkl_at_cmd("ATE0", "OK", NULL, 0, BKL_AT_PROBE_TIMEOUT_MS);
+            ESP_LOGI(TAG, "AT ready（重试成功）");
+        }
+        return err;
     }
 
     s_cmd_lock = xSemaphoreCreateMutex();
     s_state_lock = xSemaphoreCreateMutex();
     s_resp_sem = xSemaphoreCreateBinary();
-    if (s_cmd_lock == NULL || s_state_lock == NULL || s_resp_sem == NULL) {
+    s_prompt_lock = xSemaphoreCreateMutex();
+    s_prompt_sem = xSemaphoreCreateBinary();
+    if (s_cmd_lock == NULL || s_state_lock == NULL || s_resp_sem == NULL ||
+        s_prompt_lock == NULL || s_prompt_sem == NULL) {
         ESP_LOGE(TAG, "无法创建 AT 引擎同步对象");
         return ESP_ERR_NO_MEM;
     }
@@ -207,7 +359,7 @@ esp_err_t bkl_at_init(int uart_num, int tx_gpio, int rx_gpio, int baud)
 
     err = bkl_at_cmd("AT", "OK", NULL, 0, BKL_AT_PROBE_TIMEOUT_MS);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "模组无应答（%s），UART 已就绪，稍后可重试", esp_err_to_name(err));
+        ESP_LOGW(TAG, "模组无应答（%s），UART 已就绪，可稍后重试", esp_err_to_name(err));
         return err;
     }
     (void)bkl_at_cmd("ATE0", "OK", NULL, 0, BKL_AT_PROBE_TIMEOUT_MS);
@@ -235,77 +387,31 @@ esp_err_t bkl_at_cmd(const char *cmd, const char *expect_prefix,
     for (int attempt = 0; attempt < 2; attempt++) {
         while (xSemaphoreTake(s_resp_sem, 0) == pdTRUE) {
         }
-        xSemaphoreTake(s_state_lock, portMAX_DELAY);
-        s_cmd_state.pending = true;
-        s_cmd_state.expect_prefix = expect_prefix;
-        s_cmd_state.got_line = false;
-        s_cmd_state.got_ok = false;
-        s_cmd_state.got_error = false;
-        s_cmd_state.line[0] = '\0';
-        xSemaphoreGive(s_state_lock);
+        begin_command(expect_prefix);
 
         if (attempt > 0) {
             request_acc_reset();
             uart_flush_input(s_uart_num);
         }
 
-        uart_write_bytes(s_uart_num, cmd, strlen(cmd));
-        uart_write_bytes(s_uart_num, "\r\n", 2);
-
-        TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(timeout_ms);
-        bool matched = false;
-        while ((int32_t)(deadline - xTaskGetTickCount()) > 0) {
-            TickType_t remaining = deadline - xTaskGetTickCount();
-            if (xSemaphoreTake(s_resp_sem, remaining) != pdTRUE) {
-                break;
-            }
-
-            bool got_line;
-            bool got_ok;
-            bool got_error;
-            char line[BKL_AT_LINE_MAX];
-            xSemaphoreTake(s_state_lock, portMAX_DELAY);
-            got_line = s_cmd_state.got_line;
-            got_ok = s_cmd_state.got_ok;
-            got_error = s_cmd_state.got_error;
-            memcpy(line, s_cmd_state.line, sizeof(line));
-            if (got_line || got_ok || got_error) {
-                s_cmd_state.pending = false;
-                s_cmd_state.expect_prefix = NULL;
-            }
-            xSemaphoreGive(s_state_lock);
-
-            if (!got_line && !got_ok && !got_error) {
-                continue; /* 迟到的信号，继续等本次响应 */
-            }
-
-            if (out != NULL && out_cap > 0) {
-                size_t n = strlen(line);
-                if (n >= out_cap) {
-                    n = out_cap - 1;
-                }
-                memcpy(out, line, n);
-                out[n] = '\0';
-            }
-            if (got_line || got_ok) {
-                result = ESP_OK;
-                s_modem_ready = true;
-            } else {
-                result = ESP_ERR_INVALID_RESPONSE;
-            }
-            matched = true;
+        if (send_cmd(cmd) != ESP_OK) {
+            abort_command();
+            result = ESP_FAIL;
             break;
         }
 
-        if (matched) {
+        result = wait_result(timeout_ms, out, out_cap);
+        if (result == ESP_OK || result == ESP_ERR_INVALID_RESPONSE) {
             break;
         }
-
         ESP_LOGW(TAG, "AT 超时: %s（第 %d 次）", cmd, attempt + 1);
-        xSemaphoreTake(s_state_lock, portMAX_DELAY);
-        s_cmd_state.pending = false;
-        s_cmd_state.expect_prefix = NULL;
-        xSemaphoreGive(s_state_lock);
+        abort_command();
+    }
+
+    if (result == ESP_ERR_TIMEOUT) {
+        abort_command();
+        request_acc_reset();
+        uart_flush_input(s_uart_num);
     }
 
     xSemaphoreGive(s_cmd_lock);
@@ -314,6 +420,104 @@ esp_err_t bkl_at_cmd(const char *cmd, const char *expect_prefix,
         ESP_LOGW(TAG, "AT 命令失败: %s -> %s (%lld ms)", cmd, esp_err_to_name(result),
                  (long long)((xTaskGetTickCount() - start) * portTICK_PERIOD_MS));
     }
+    return result;
+}
+
+esp_err_t bkl_at_expect(const char *expect_prefix, char *out, size_t out_cap,
+                        uint32_t timeout_ms)
+{
+    if (expect_prefix == NULL || expect_prefix[0] == '\0') {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_uart_ready || s_cmd_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_cmd_lock, pdMS_TO_TICKS(timeout_ms + 1000)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    while (xSemaphoreTake(s_resp_sem, 0) == pdTRUE) {
+    }
+    begin_command(expect_prefix);
+    esp_err_t result = wait_result(timeout_ms, out, out_cap);
+    if (result == ESP_ERR_TIMEOUT) {
+        abort_command();
+    }
+    xSemaphoreGive(s_cmd_lock);
+    return result;
+}
+
+esp_err_t bkl_at_upload(const char *cmd, const char *prompt_line,
+                        const void *data, size_t len,
+                        const char *expect_final, char *out, size_t out_cap,
+                        uint32_t timeout_ms)
+{
+    if (cmd == NULL || expect_final == NULL || expect_final[0] == '\0' ||
+        (len > 0 && data == NULL)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_uart_ready || s_cmd_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_cmd_lock, pdMS_TO_TICKS(timeout_ms + 1000)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    while (xSemaphoreTake(s_resp_sem, 0) == pdTRUE) {
+    }
+    while (xSemaphoreTake(s_prompt_sem, 0) == pdTRUE) {
+    }
+
+    xSemaphoreTake(s_prompt_lock, portMAX_DELAY);
+    size_t n = prompt_line == NULL ? 0 : strlen(prompt_line);
+    if (n >= sizeof(s_prompt_prefix)) {
+        n = sizeof(s_prompt_prefix) - 1;
+    }
+    if (n > 0) {
+        memcpy(s_prompt_prefix, prompt_line, n);
+    }
+    s_prompt_prefix[n] = '\0';
+    s_prompt_armed = true;
+    xSemaphoreGive(s_prompt_lock);
+
+    esp_err_t result = send_cmd(cmd);
+    if (result != ESP_OK) {
+        xSemaphoreTake(s_prompt_lock, portMAX_DELAY);
+        s_prompt_armed = false;
+        xSemaphoreGive(s_prompt_lock);
+        xSemaphoreGive(s_cmd_lock);
+        return result;
+    }
+
+    if (xSemaphoreTake(s_prompt_sem, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
+        xSemaphoreTake(s_prompt_lock, portMAX_DELAY);
+        s_prompt_armed = false;
+        xSemaphoreGive(s_prompt_lock);
+        request_acc_reset();
+        uart_flush_input(s_uart_num);
+        xSemaphoreGive(s_cmd_lock);
+        ESP_LOGW(TAG, "两段式命令等提示符超时: %s", cmd);
+        return ESP_ERR_TIMEOUT;
+    }
+
+    xSemaphoreTake(s_prompt_lock, portMAX_DELAY);
+    s_prompt_armed = false;
+    xSemaphoreGive(s_prompt_lock);
+
+    result = write_raw(data, len);
+    if (result != ESP_OK) {
+        xSemaphoreGive(s_cmd_lock);
+        return result;
+    }
+
+    begin_command(expect_final);
+    result = wait_result(timeout_ms, out, out_cap);
+    if (result == ESP_ERR_TIMEOUT) {
+        abort_command();
+        request_acc_reset();
+        uart_flush_input(s_uart_num);
+    }
+    xSemaphoreGive(s_cmd_lock);
     return result;
 }
 
