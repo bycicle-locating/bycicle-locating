@@ -88,3 +88,6 @@ nvs.bin
 nvs.bin.*
 nvs.csv
 *.pass
+
+# Python 缓存
+__pycache__/

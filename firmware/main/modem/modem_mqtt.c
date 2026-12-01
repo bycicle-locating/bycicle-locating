@@ -20,6 +20,7 @@ extern const uint8_t mqtt_ca_pem_end[] asm("_binary_mqtt_ca_pem_end");
 
 static SemaphoreHandle_t s_lock;
 static volatile bool s_connected;
+static bool s_ca_uploaded;
 static uint16_t s_msg_id;
 
 static esp_err_t at_ok(const char *cmd, uint32_t timeout_ms)
@@ -105,11 +106,12 @@ esp_err_t bkl_mqtt_connect(const bkl_mqtt_config_t *cfg)
         }
     }
 
-    if (cfg->use_tls) {
+    if (cfg->use_tls && !s_ca_uploaded) {
         err = ensure_ca();
         if (err != ESP_OK) {
             goto out;
         }
+        s_ca_uploaded = true;
     }
 
     err = at_ok("AT+QMTCFG=\"version\",0,4", 5000);

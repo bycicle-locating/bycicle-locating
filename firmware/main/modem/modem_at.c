@@ -517,13 +517,15 @@ esp_err_t bkl_at_upload(const char *cmd, const char *prompt_line,
     s_prompt_armed = false;
     xSemaphoreGive(s_prompt_lock);
 
+    /* 先进入等待态再写载荷：回执可能很快，不能让它落在 pending 之前。 */
+    begin_command(expect_final);
     result = write_raw(data, len);
     if (result != ESP_OK) {
+        abort_command();
         xSemaphoreGive(s_cmd_lock);
         return result;
     }
 
-    begin_command(expect_final);
     result = wait_result(timeout_ms, out, out_cap);
     if (result == ESP_ERR_TIMEOUT) {
         abort_command();
