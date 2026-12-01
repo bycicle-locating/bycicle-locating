@@ -11,6 +11,7 @@ idf_component_register(
         "audio/tone_gen.c"
         "audio/audio_out.c"
         "modem/at_parser.c"
+        "modem/mqtt_at.c"
         "modem/modem_at.c"
         "modem/modem_mqtt.c"
         "modem/modem_gnss.c"

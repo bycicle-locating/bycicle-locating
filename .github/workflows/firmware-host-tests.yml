@@ -70,3 +70,17 @@ jobs:
 
       - name: 运行 seq 持久化核心测试
         run: ./test_seq_core
+
+      - name: 编译 MQTT AT 拼装测试
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror \
+            -I main -I main/modem \
+            test/host/test_mqtt_at.c main/modem/mqtt_at.c \
+            -o test_mqtt_at
+
+      - name: 运行 MQTT AT 拼装测试
+        run: ./test_mqtt_at
+
+      - name: 运行设备 provisioning 测试
+        run: python scripts/test_provision.py -v
+        working-directory: ${{ github.workspace }}
