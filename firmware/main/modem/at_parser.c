@@ -23,6 +23,48 @@ static size_t trimmed_len(const char *s)
     return len;
 }
 
+void bkl_at_line_acc_reset(bkl_at_line_acc_t *acc)
+{
+    if (acc == NULL) {
+        return;
+    }
+    acc->len = 0;
+    acc->overflow = false;
+}
+
+int bkl_at_line_acc_feed(bkl_at_line_acc_t *acc, char c, char *out, size_t out_cap)
+{
+    if (acc == NULL || out == NULL || out_cap == 0) {
+        return -1;
+    }
+
+    if (c == '\n') {
+        size_t len = acc->len;
+        bool overflow = acc->overflow;
+        acc->len = 0;
+        acc->overflow = false;
+        if (overflow || len >= out_cap) {
+            return -1;
+        }
+        memcpy(out, acc->buf, len);
+        out[len] = '\0';
+        if (len > 0 && out[len - 1] == '\r') {
+            out[len - 1] = '\0';
+        }
+        return 1;
+    }
+
+    if (acc->overflow) {
+        return 0;
+    }
+    if (acc->len + 1 >= sizeof(acc->buf)) {
+        acc->overflow = true;
+        return 0;
+    }
+    acc->buf[acc->len++] = c;
+    return 0;
+}
+
 bkl_at_line_kind_t bkl_at_classify_line(const char *line, const char *expect_prefix)
 {
     if (line == NULL) {
