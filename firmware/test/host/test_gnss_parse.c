@@ -83,7 +83,7 @@ int main(void)
     CHECK(p.fix == exp.fix);
     CHECK(satellites == exp.satellites);
     CHECK(p.ts_s == exp.ts);
-    CHECK(p.hdop_x10 == 8);
+    CHECK(p.hdop_x10 == 47);
     CHECK(p.seq == 0); /* seq 由采样任务分配，解析器不得写入 */
 
     /* 南纬 / 西经，负海拔，3D fix。 */

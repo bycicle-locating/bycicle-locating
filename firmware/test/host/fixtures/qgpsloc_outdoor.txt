@@ -1,8 +1,6 @@
-# Quectel ECx00x/EG800K/EG810M/EG915N/EG950A GNSS Application Note
-# AT+QGPSLOC? example format (mode 0: ddmm.mmmmN/S, dddmm.mmmmE/W).
-# The date is moved to 2026 so it passes the firmware's 2020-2100 time window;
-# the field layout is the documented example. Confirm with a real outdoor
-# sample from the device before closing Task 12 of the M1a plan.
-# raw: +QGPSLOC: 130618.000,3150.8076N,11711.9039E,0.8,89.5,2,0.00,0.0,0.0,110926,12
-# expect: lat_e7=318467933 lon_e7=1171983983 speed_mm_s=0 course_cdeg=0 alt_cm=8950 fix=2 satellites=12 ts=1789131978
+# 真机样本：2026-12-04 21:19（UTC 13:19）ESP-IDF 固件经 UART 实采，
+# EC800MCNGBR06A08M08，室外/窗边 3D fix（10-21 颗卫星）。
+# 注意：真机上 COG 字段可能为空（",3,,1.033"），HDOP/速度的小数位与文档示例不同。
+# raw: +QGPSLOC: 131952.00,3101.7658N,12125.7898E,4.72,31.1,3,,1.033,0.558,041226,10
+# expect: lat_e7=310294300 lon_e7=1214298300 speed_mm_s=287 course_cdeg=0 alt_cm=3110 fix=3 satellites=10 ts=1796390392
 # nofix: +CME ERROR: 516

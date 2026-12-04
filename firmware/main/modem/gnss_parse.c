@@ -138,7 +138,8 @@ static int split_fields(const char *payload, char fields[QGPSLOC_FIELDS][QGPSLOC
         while (len > 0 && (start[len - 1] == ' ' || start[len - 1] == '\t')) {
             len--;
         }
-        if (len == 0 || len >= QGPSLOC_FIELD_MAX || count >= QGPSLOC_FIELDS) {
+        /* 允许空字段：真机样本里 COG 可能为空（如 "3,,1.033"）。 */
+        if (len >= QGPSLOC_FIELD_MAX || count >= QGPSLOC_FIELDS) {
             return -1;
         }
         memcpy(fields[count], start, len);
@@ -348,35 +349,48 @@ esp_err_t bkl_gnss_parse_qgpsloc(const char *response, bkl_point_t *out,
     int64_t speed_knots = 0;
     int nsat = 0;
 
-    if (parse_fixed(fields[3], 2, 1, &hdop) != 0 || hdop < 0 || hdop > 999) {
+    /* HDOP 真机为 2 位小数（如 4.72）；统一按 x100 解析再换算 x10。 */
+    int64_t hdop100 = 0;
+    if (parse_fixed(fields[3], 2, 2, &hdop100) != 0 || hdop100 < 0 || hdop100 > 9999) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (parse_fixed(fields[4], 6, 1, &altitude) != 0) {
-        return ESP_ERR_INVALID_ARG;
+    hdop = (hdop100 + 5) / 10;
+    if (fields[4][0] != '\0') {
+        if (parse_fixed(fields[4], 6, 1, &altitude) != 0) {
+            return ESP_ERR_INVALID_ARG;
+        }
     }
     if (parse_uint(fields[5], 1, &fix) != 0 || (fix != 2 && fix != 3)) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (parse_fixed(fields[6], 3, 2, &course) != 0 || course < 0 || course >= 36000) {
-        return ESP_ERR_INVALID_ARG;
+    /* COG 可能为空（真机 "3,,1.033"），按 0 处理。 */
+    if (fields[6][0] != '\0') {
+        if (parse_fixed(fields[6], 3, 2, &course) != 0 || course < 0 || course >= 36000) {
+            return ESP_ERR_INVALID_ARG;
+        }
     }
-    if (parse_fixed(fields[7], 5, 1, &speed_kmh) != 0 || speed_kmh < 0) {
-        return ESP_ERR_INVALID_ARG;
+    /* 对地速度 km/h，真机为 3 位小数（如 1.033）。 */
+    if (fields[7][0] != '\0') {
+        if (parse_fixed(fields[7], 5, 3, &speed_kmh) != 0 || speed_kmh < 0) {
+            return ESP_ERR_INVALID_ARG;
+        }
     }
-    if (parse_fixed(fields[8], 5, 1, &speed_knots) != 0) {
-        return ESP_ERR_INVALID_ARG;
+    if (fields[8][0] != '\0') {
+        if (parse_fixed(fields[8], 5, 3, &speed_knots) != 0) {
+            return ESP_ERR_INVALID_ARG;
+        }
     }
     if (parse_uint(fields[10], 2, &nsat) != 0 || nsat > 255) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    int64_t alt_cm = altitude * 10;
+    int64_t alt_cm = (fields[4][0] != '\0') ? altitude * 10 : BKL_ALT_UNKNOWN;
     if (alt_cm < INT32_MIN || alt_cm > INT32_MAX) {
         return ESP_ERR_INVALID_ARG;
     }
 
-    /* speed_kmh 是 0.1 km/h；mm/s = km/h * 1e6 / 3600。 */
-    uint64_t speed_mm_s = ((uint64_t)speed_kmh * 100000 + 1800) / 3600;
+    /* speed_kmh 是 0.001 km/h；mm/s = km/h * 1e6 / 3600 = mkmh * 10 / 36。 */
+    uint64_t speed_mm_s = ((uint64_t)speed_kmh * 10 + 18) / 36;
     if (speed_mm_s > UINT32_MAX) {
         return ESP_ERR_INVALID_ARG;
     }

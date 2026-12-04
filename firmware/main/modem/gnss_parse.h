@@ -8,14 +8,13 @@
 /*
  * 解析 AT+QGPSLOC? 的响应行。
  *
- * 字段顺序取自 Quectel ECx00x/EG800K/EG810M/EG915N/EG950A GNSS
- * Application Note：
+ * 字段顺序已用真机样本确认（2026-12-04，EC800MCNGBR06A08M08）：
  *   +QGPSLOC: <UTC>,<latitude>,<longitude>,<HDOP>,<altitude>,<fix>,<COG>,
  *             <spkm>,<spkn>,<date>,<nsat>
+ * 真机差异：COG 可能为空（"，3,,1.033"），HDOP 为 2 位小数，速度为 3 位小数。
  *
  * 支持模式 0（ddmm.mmmmN/S、dddmm.mmmmE/W）与模式 2（带符号十进制度）；
- * 模式 1（半球单独占一列）不在 M1a 范围。字段顺序仍需室外真机样本确认
- * （plan Task 12）。
+ * 模式 1（半球单独占一列）不在 M1a 范围。
  *
  * 返回 ESP_OK 时写入 out 与 satellites；无定位返回 ESP_ERR_NOT_FOUND；
  * 格式错误返回 ESP_ERR_INVALID_ARG。解析器不写 out->seq。
