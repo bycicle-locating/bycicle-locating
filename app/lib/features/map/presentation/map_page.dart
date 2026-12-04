@@ -51,7 +51,7 @@ class _VehicleCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) => CupertinoButton(
         padding: EdgeInsets.zero,
-        onPressed: () => context.push('/device'),
+        onPressed: () => context.go('/map/device'),
         child: AppSurface(
           padding: const EdgeInsets.all(20),
           child: Row(
