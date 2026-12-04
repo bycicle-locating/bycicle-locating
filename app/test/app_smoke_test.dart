@@ -1,9 +1,11 @@
 import 'package:bkl_app/app.dart';
 import 'package:bkl_app/core/api/api_client.dart';
+import 'package:bkl_app/core/map_access.dart';
 import 'package:bkl_app/core/session.dart';
 import 'package:bkl_app/core/providers.dart';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -32,7 +34,21 @@ Future<void> _pumpApp(WidgetTester tester,
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
 
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(SystemChannels.platform_views,
+      (call) async {
+    final arguments = call.arguments as Map;
+    return switch (call.method) {
+      'create' => arguments['hybrid'] == true ? null : arguments['id'],
+      'resize' => {'width': arguments['width'], 'height': arguments['height']},
+      _ => null,
+    };
+  });
+  addTearDown(() =>
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, null));
   await tester.pumpWidget(ProviderScope(overrides: [
+    mapAccessProvider.overrideWith((ref) async => MapAccess.ready),
     sessionProvider.overrideWith(SignedInSession.new),
     devicesProvider.overrideWith((ref) async => []),
     ...overrides,
@@ -40,13 +56,17 @@ Future<void> _pumpApp(WidgetTester tester,
   await tester.pumpAndSettle();
 }
 
+Finder _tab(String label) => find.descendant(
+    of: find.byType(CupertinoTabBar), matching: find.text(label));
+
 void main() {
-  testWidgets('面板各档位和标签使用相同标题字号与对齐', (tester) async {
+  testWidgets('面板标题与标签同名，各档位字号与对齐一致', (tester) async {
     await _pumpApp(tester);
     final sheet = tester.widget<DraggableScrollableSheet>(
         find.byType(DraggableScrollableSheet));
     final controller = sheet.controller!;
-    final heading = find.text('我的车');
+    expect(find.text('我的车'), findsNWidgets(2));
+    final heading = find.text('我的车').first;
     final style = tester.widget<Text>(heading).style;
     final left = tester.getTopLeft(heading).dx;
     for (final extent in [sheet.minChildSize, .5, .94]) {
@@ -55,13 +75,14 @@ void main() {
       expect(tester.widget<Text>(heading).style, style);
       expect(tester.getTopLeft(heading).dx, left);
       expect(heading.hitTestable(), findsOneWidget);
-      expect(find.text('地图').hitTestable(), findsOneWidget);
+      expect(_tab('我的车').hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
     }
-    for (final tab in ['骑行', '设置']) {
-      await tester.tap(find.text(tab).last);
+    for (final tab in ['骑行记录', '设置']) {
+      await tester.tap(_tab(tab));
       await tester.pumpAndSettle();
-      final title = find.text(tab == '骑行' ? '骑行记录' : '设置').first;
+      expect(find.text(tab), findsNWidgets(2));
+      final title = find.text(tab).first;
       expect(tester.widget<Text>(title).style, style);
       expect(tester.getTopLeft(title).dx, left);
       expect(controller.size, closeTo(.94, .01));
@@ -70,8 +91,8 @@ void main() {
   for (final size in [const Size(360, 640), const Size(640, 360)]) {
     testWidgets('布局适应 $size 和两倍字号', (tester) async {
       await _pumpApp(tester, size: size, textScale: 2);
-      for (final tab in ['设置', '骑行', '地图']) {
-        await tester.tap(find.text(tab).last);
+      for (final tab in ['设置', '骑行记录', '我的车']) {
+        await tester.tap(_tab(tab));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
       }
@@ -94,7 +115,7 @@ void main() {
     await tester.drag(handle, const Offset(0, -900));
     await tester.pumpAndSettle();
     expect(sheet.size, closeTo(.94, .01));
-    await tester.tap(find.text('设置'));
+    await tester.tap(_tab('设置'));
     await tester.pumpAndSettle();
     await tester.tap(handle);
     await tester.pumpAndSettle();
@@ -105,18 +126,18 @@ void main() {
   testWidgets('一级 tab、绑定入口与返回可用', (tester) async {
     await _pumpApp(tester);
 
-    expect(find.text('我的车'), findsOneWidget);
-    expect(find.text('地图'), findsOneWidget);
-    expect(find.text('骑行'), findsOneWidget);
-    expect(find.text('设置'), findsOneWidget);
+    expect(find.text('我的车'), findsNWidgets(2));
+    expect(_tab('我的车'), findsOneWidget);
+    expect(_tab('骑行记录'), findsOneWidget);
+    expect(_tab('设置'), findsOneWidget);
 
-    await tester.tap(find.text('设置'));
+    await tester.tap(_tab('设置'));
     await tester.pumpAndSettle();
     expect(find.text('退出登录'), findsOneWidget);
 
-    await tester.tap(find.text('地图'));
+    await tester.tap(_tab('我的车'));
     await tester.pumpAndSettle();
-    expect(find.text('我的车'), findsOneWidget);
+    expect(find.text('我的车'), findsNWidgets(2));
 
     await tester.tap(find.byWidgetPredicate(
         (widget) => widget is Icon && widget.semanticLabel == '绑定设备'));
@@ -140,7 +161,7 @@ void main() {
     await tester.tap(find.byWidgetPredicate(
         (widget) => widget is Icon && widget.semanticLabel == '关闭'));
     await tester.pumpAndSettle();
-    expect(find.text('我的车'), findsOneWidget);
+    expect(find.text('我的车'), findsNWidgets(2));
   });
 
   testWidgets('深色模式下可渲染一级页面', (tester) async {
@@ -149,8 +170,8 @@ void main() {
 
     await _pumpApp(tester);
 
-    expect(find.text('我的车'), findsOneWidget);
-    await tester.tap(find.text('设置'));
+    expect(find.text('我的车'), findsNWidgets(2));
+    await tester.tap(_tab('设置'));
     await tester.pumpAndSettle();
     expect(find.text('退出登录'), findsOneWidget);
   });
