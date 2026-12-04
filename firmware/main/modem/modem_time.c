@@ -74,7 +74,7 @@ static esp_err_t set_module_clock(int64_t epoch_s)
 static esp_err_t accept_time(int64_t epoch_s, const char *source)
 {
     if (!bkl_time_is_valid(epoch_s)) {
-        ESP_LOGW(TAG, "%s 时间超出合理范围: %lld", source, (long long)epoch_s);
+        ESP_LOGW(TAG, "%s 时间超出合理范围: %ld", source, (long)epoch_s);
         return ESP_ERR_INVALID_RESPONSE;
     }
 
@@ -89,7 +89,7 @@ static esp_err_t accept_time(int64_t epoch_s, const char *source)
     struct timeval tv = { .tv_sec = (time_t)epoch_s, .tv_usec = 0 };
     (void)settimeofday(&tv, NULL);
 
-    ESP_LOGI(TAG, "time from %s: %lld", source, (long long)epoch_s);
+    ESP_LOGI(TAG, "time from %s: %ld", source, (long)epoch_s);
     return ESP_OK;
 }
 

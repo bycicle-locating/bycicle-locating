@@ -12,7 +12,14 @@ static bool s_gnss_on;
 
 esp_err_t bkl_gnss_init(void)
 {
-    esp_err_t err = bkl_at_cmd("AT+QGPS=1", "OK", NULL, 0, 5000);
+    char line[BKL_AT_LINE_MAX] = {0};
+    esp_err_t err = bkl_at_cmd("AT+QGPS=1", "OK", line, sizeof(line), 5000);
+    if (err == ESP_ERR_INVALID_RESPONSE && strstr(line, "504") != NULL) {
+        /* 504：GPS 已经打开，视为成功。 */
+        s_gnss_on = true;
+        ESP_LOGI(TAG, "GNSS 已处于开启状态");
+        return ESP_OK;
+    }
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "AT+QGPS=1 失败（%s）", esp_err_to_name(err));
         return err;

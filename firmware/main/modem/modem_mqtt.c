@@ -117,6 +117,9 @@ esp_err_t bkl_mqtt_connect(const bkl_mqtt_config_t *cfg)
         s_ca_uploaded = true;
     }
 
+    /* 清理可能残留的旧连接（模组独立供电，ESP32 重启不会复位它的 MQTT 栈）。 */
+    (void)at_ok("AT+QMTCLOSE=0", 5000);
+
     err = at_ok("AT+QMTCFG=\"version\",0,4", 5000);
     if (err != ESP_OK) {
         goto out;
@@ -250,7 +253,7 @@ esp_err_t bkl_mqtt_publish(const char *topic, const char *payload, size_t len,
     }
 
     line[0] = '\0';
-    err = bkl_at_upload(cmd, NULL, payload, len, "+QMTPUB:", line, sizeof(line), 30000);
+    err = bkl_at_upload(cmd, NULL, payload, len, "+QMTPUB", line, sizeof(line), 30000);
     if (err == ESP_OK) {
         int link = -1;
         int result = -1;

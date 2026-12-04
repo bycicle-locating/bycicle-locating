@@ -356,7 +356,7 @@ void app_main(void)
     if (bkl_at_ready()) {
         esp_err_t time_err = bkl_time_sync(10000);
         if (time_err == ESP_OK) {
-            ESP_LOGI(TAG, "time valid %lld", (long long)bkl_time_now_s());
+            ESP_LOGI(TAG, "time valid %ld", (long)bkl_time_now_s());
         } else {
             ESP_LOGW(TAG, "time invalid（%s），TLS/MQTT 不应启动", esp_err_to_name(time_err));
         }

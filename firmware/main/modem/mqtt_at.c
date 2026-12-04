@@ -64,9 +64,9 @@ int bkl_mqtt_at_pubex(char *buf, size_t cap, int link, uint16_t msg_id, uint8_t 
         return -1;
     }
     return finish(cap,
-                  snprintf(buf, cap, "AT+QMTPUBEX=%d,%u,%u,%d,\"%s\",%llu", link,
+                  snprintf(buf, cap, "AT+QMTPUBEX=%d,%u,%u,%d,\"%s\",%lu", link,
                            (unsigned)msg_id, (unsigned)qos, retain ? 1 : 0, topic,
-                           (unsigned long long)payload_len));
+                           (unsigned long)payload_len));
 }
 
 int bkl_mqtt_at_qfupl(char *buf, size_t cap, const char *path, size_t size,
@@ -77,8 +77,8 @@ int bkl_mqtt_at_qfupl(char *buf, size_t cap, const char *path, size_t size,
         return -1;
     }
     return finish(cap,
-                  snprintf(buf, cap, "AT+QFUPL=\"%s\",%llu,%u", path,
-                           (unsigned long long)size, (unsigned)timeout_s));
+                  snprintf(buf, cap, "AT+QFUPL=\"%s\",%lu,%u", path,
+                           (unsigned long)size, (unsigned)timeout_s));
 }
 
 int bkl_mqtt_at_cacert(char *buf, size_t cap, int ctx, const char *path)
@@ -203,12 +203,45 @@ int bkl_mqtt_at_parse_conn(const char *line, int *link, int *result, int *state)
 
 int bkl_mqtt_at_parse_pub(const char *line, int *link, uint16_t *msg_id, int *result)
 {
-    if (link == NULL || msg_id == NULL || result == NULL) {
+    if (line == NULL || link == NULL || msg_id == NULL || result == NULL) {
         return -1;
     }
+    /* EC800M 实际回报 +QMTPUBEX:，旧固件可能回报 +QMTPUB:，两种都要认。 */
+    const char *p = strstr(line, "+QMTPUB");
+    if (p == NULL) {
+        return -1;
+    }
+    p = strchr(p, ':');
+    if (p == NULL) {
+        return -1;
+    }
+    p++;
+
     long long v[3];
-    if (parse_fields(line, "+QMTPUB:", 3, v) != 0 ||
-        v[0] < 0 || v[0] > BKL_MQTT_ID_MAX ||
+    for (int i = 0; i < 3; i++) {
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        if (i > 0) {
+            if (*p != ',') {
+                return -1;
+            }
+            p++;
+            while (*p == ' ' || *p == '\t') {
+                p++;
+            }
+        }
+        if (read_ll(&p, &v[i]) != 0) {
+            return -1;
+        }
+    }
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') {
+        p++;
+    }
+    if (*p != '\0') {
+        return -1;
+    }
+    if (v[0] < 0 || v[0] > BKL_MQTT_ID_MAX ||
         v[1] < 1 || v[1] > UINT16_MAX ||
         v[2] < INT32_MIN || v[2] > INT32_MAX) {
         return -1;

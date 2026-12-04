@@ -349,7 +349,7 @@ esp_err_t bkl_at_init(int uart_num, int tx_gpio, int rx_gpio, int baud)
         .parity = UART_PARITY_DISABLE,
         .stop_bits = UART_STOP_BITS_1,
         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
-        .source_clk = UART_SCLK_DEFAULT,
+        .source_clk = UART_SCLK_XTAL,
     };
 
     esp_err_t err = uart_param_config(uart_num, &cfg);
@@ -475,8 +475,8 @@ static esp_err_t cmd_internal(const char *cmd, const char *expect_prefix,
         if (result == ESP_ERR_TIMEOUT) {
             s_modem_ready = false;
         }
-        ESP_LOGW(TAG, "AT 命令失败: %s -> %s (%lld ms)", cmd, esp_err_to_name(result),
-                 (long long)((xTaskGetTickCount() - start) * portTICK_PERIOD_MS));
+        ESP_LOGW(TAG, "AT 命令失败: %s -> %s (%lu ms)", cmd, esp_err_to_name(result),
+                 (unsigned long)((xTaskGetTickCount() - start) * portTICK_PERIOD_MS));
     }
     return result;
 }
