@@ -100,6 +100,22 @@ static void civil_from_days(int64_t z, int *y, int *m, int *d)
     *y = yy + (*m <= 2 ? 1 : 0);
 }
 
+void bkl_time_split_budget(uint32_t total_ms, uint32_t *qlts_ms, uint32_t *cclk_ms,
+                           uint32_t *gnss_ms)
+{
+    uint32_t third = total_ms / 3;
+    if (qlts_ms != NULL) {
+        *qlts_ms = third;
+    }
+    if (cclk_ms != NULL) {
+        *cclk_ms = third;
+    }
+    if (gnss_ms != NULL) {
+        /* 余数全部留给 GNSS，保证前两个源超时后仍有机会定位。 */
+        *gnss_ms = total_ms - third * 2;
+    }
+}
+
 int bkl_time_epoch_utc(int year, int month, int day, int hour, int minute, int second,
                        int64_t *epoch_s)
 {

@@ -60,15 +60,16 @@ bkl_upload_result_t bkl_uploader_step(bkl_uploader_t *up, int64_t now_s,
         return BKL_UPLOAD_EMPTY;
     }
 
-    uint32_t n = available < up->max_points_per_batch ? available : up->max_points_per_batch;
-    for (uint32_t i = 0; i < n; i++) {
-        if (bkl_ringbuf_peek(up->ring, i, &up->batch[i]) != 0) {
-            /* 读失败通常意味着存储介质出错，按可重试错误处理 */
-            up->failures++;
-            up->next_attempt_s = now_s + backoff_delay(up->failures);
-            return BKL_UPLOAD_ERROR;
-        }
+    uint32_t want = available < up->max_points_per_batch ? available : up->max_points_per_batch;
+    /* 原子快照：采样不能插进批次中间，否则批次会不连续。 */
+    int got = bkl_ringbuf_snapshot(up->ring, 0, up->batch, want);
+    if (got <= 0) {
+        /* 读失败通常意味着存储介质出错，按可重试错误处理 */
+        up->failures++;
+        up->next_attempt_s = now_s + backoff_delay(up->failures);
+        return BKL_UPLOAD_ERROR;
     }
+    uint32_t n = (uint32_t)got;
 
     bkl_telemetry_batch_t envelope = {
         .device_id = up->device_id,

@@ -115,6 +115,11 @@ static void handle_line(const char *line)
     bool matches = false;
     bkl_at_action_t action;
 
+    /* 模组重启：AT 引擎需要重新探测（ATE0/波特率状态可能已丢失）。 */
+    if (kind == BKL_AT_LINE_URC && strcmp(line, "RDY") == 0) {
+        s_modem_ready = false;
+    }
+
     xSemaphoreTake(s_state_lock, portMAX_DELAY);
     if (!s_cmd_state.state.pending) {
         if (s_stale_prefix[0] != '\0') {

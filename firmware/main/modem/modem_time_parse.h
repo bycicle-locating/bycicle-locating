@@ -20,6 +20,11 @@ bool bkl_time_is_valid(int64_t epoch_s);
 int bkl_time_epoch_utc(int year, int month, int day, int hour, int minute, int second,
                        int64_t *epoch_s);
 
+/* 把时间同步总预算切成 QLTS/CCLK/GNSS 三段，保证前序源超时后仍留有
+ * GNSS 回退预算。指针可为 NULL。 */
+void bkl_time_split_budget(uint32_t total_ms, uint32_t *qlts_ms, uint32_t *cclk_ms,
+                           uint32_t *gnss_ms);
+
 /* 接受 "+QLTS: \"yy/MM/dd,hh:mm:ss±zz[,dst]\"" 或 "+CCLK: ..."；
  * 也接受不带前缀/引号的同类日期串。±zz 为 15 分钟时区步长。
  * 返回 0 成功；-1 格式错误、字段越界或时间不在合理范围。 */

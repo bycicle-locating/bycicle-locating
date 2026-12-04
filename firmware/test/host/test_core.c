@@ -422,6 +422,75 @@ static void test_uploader_commit_interleaved(void)
     g_interleave_ring = NULL;
 }
 
+/* ---------- 快照与采样互斥 ---------- */
+
+static int g_unlock_count;
+static int g_hook_on_unlock;
+static bkl_ringbuf_t *g_hook_ring;
+static uint32_t g_hook_seq;
+
+static void hook_lock(void *ctx)
+{
+    (void)ctx;
+}
+
+/* 在快照临界区结束（解锁）后立刻模拟一次采样写入。 */
+static void hook_unlock(void *ctx)
+{
+    (void)ctx;
+    g_unlock_count++;
+    if (g_hook_on_unlock > 0 && g_unlock_count == g_hook_on_unlock &&
+        g_hook_ring != NULL) {
+        bkl_ringbuf_t *rb = g_hook_ring;
+        g_hook_ring = NULL; /* 防止 push 再次触发 */
+        bkl_point_t p;
+        memset(&p, 0, sizeof(p));
+        p.seq = g_hook_seq;
+        p.ts_s = 1793000000 + (int64_t)p.seq;
+        p.fix = BKL_FIX_3D;
+        CHECK(bkl_ringbuf_push(rb, &p) == 0);
+    }
+}
+
+/*
+ * 评审场景：采样若在两次读取之间插入，旧实现会拿到不连续批次。
+ * 快照必须整体持锁，采样只能发生在快照之后；提交只删除已确认的 seq。
+ */
+static void test_ringbuf_snapshot_atomic(void)
+{
+    bkl_ringbuf_t rb;
+    bkl_ringbuf_io_t io = {
+        .write = mem_write,
+        .read = mem_read,
+        .ctx = g_slots,
+        .capacity = sizeof(g_slots),
+        .lock = hook_lock,
+        .unlock = hook_unlock,
+        .lock_ctx = NULL,
+    };
+    CHECK(bkl_ringbuf_init(&rb, &io, sizeof(bkl_point_t)) == 0);
+    for (uint32_t i = 1; i <= 3; i++) {
+        push_point(&rb, i);
+    }
+
+    g_unlock_count = 0;
+    g_hook_on_unlock = 1; /* 第一次解锁发生在快照之后 */
+    g_hook_ring = &rb;
+    g_hook_seq = 4;
+
+    bkl_point_t batch[3];
+    CHECK(bkl_ringbuf_snapshot(&rb, 0, batch, 3) == 3);
+    CHECK(batch[0].seq == 1 && batch[1].seq == 2 && batch[2].seq == 3);
+    CHECK(bkl_ringbuf_count(&rb) == 3); /* 1 被 4 挤出，剩 2,3,4 */
+
+    CHECK(bkl_ringbuf_commit_until(&rb, 3) == 0);
+    bkl_point_t p;
+    CHECK(bkl_ringbuf_count(&rb) == 1);
+    CHECK(bkl_ringbuf_peek(&rb, 0, &p) == 0 && p.seq == 4);
+
+    g_hook_ring = NULL;
+}
+
 int main(void)
 {
     test_fixed_point();
@@ -430,6 +499,7 @@ int main(void)
     test_ringbuf();
     test_uploader();
     test_uploader_commit_interleaved();
+    test_ringbuf_snapshot_atomic();
 
     if (g_failures == 0) {
         printf("全部主机单测通过\n");

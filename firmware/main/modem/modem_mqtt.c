@@ -24,19 +24,41 @@ static bool s_ca_uploaded;
 static bool s_urc_registered;
 static uint16_t s_msg_id;
 
+/* 连接状态与掉线代次：建连任务用它避免“掉线先于置位”的竞态。 */
+static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
+static volatile uint32_t s_drop_epoch;
+
 /* 运行在 AT 读任务上下文：只改连接标志，重连由 connect_task 负责。 */
 static int mqtt_urc_handler(const char *line, void *ctx)
 {
     (void)ctx;
+    bool was_connected;
     int link = -1;
     int code = -1;
+
+    if (strcmp(line, "RDY") == 0) {
+        taskENTER_CRITICAL(&s_state_mux);
+        was_connected = s_connected;
+        s_drop_epoch++;
+        s_connected = false;
+        taskEXIT_CRITICAL(&s_state_mux);
+        if (was_connected) {
+            ESP_LOGW(TAG, "模组重启（RDY），会话失效，等待重连");
+        }
+        return 0;
+    }
+
     if (bkl_mqtt_at_parse_stat(line, &link, &code) != 0 || link != 0) {
         return 0;
     }
-    if (s_connected) {
+    taskENTER_CRITICAL(&s_state_mux);
+    was_connected = s_connected;
+    s_drop_epoch++;
+    s_connected = false;
+    taskEXIT_CRITICAL(&s_state_mux);
+    if (was_connected) {
         ESP_LOGW(TAG, "MQTT 连接被模组关闭（+QMTSTAT: %d），等待重连", code);
     }
-    s_connected = false;
     return 0;
 }
 
@@ -194,6 +216,12 @@ esp_err_t bkl_mqtt_connect(const bkl_mqtt_config_t *cfg)
         err = ESP_ERR_INVALID_ARG;
         goto close_link;
     }
+    /* 记录建连前的掉线代次：读任务可能在建连期间上报掉线。 */
+    uint32_t drop_epoch;
+    taskENTER_CRITICAL(&s_state_mux);
+    drop_epoch = s_drop_epoch;
+    taskEXIT_CRITICAL(&s_state_mux);
+
     line[0] = '\0';
     err = bkl_at_cmd(cmd, "+QMTCONN:", line, sizeof(line), 30000);
     if (err != ESP_OK) {
@@ -210,8 +238,21 @@ esp_err_t bkl_mqtt_connect(const bkl_mqtt_config_t *cfg)
         goto close_link;
     }
 
+    /* 建连期间若已收到掉线通知（代次变化），不要把状态置回在线。 */
+    bool dropped;
+    taskENTER_CRITICAL(&s_state_mux);
+    dropped = (s_drop_epoch != drop_epoch);
+    if (!dropped) {
+        s_connected = true;
+    }
+    taskEXIT_CRITICAL(&s_state_mux);
+    if (dropped) {
+        ESP_LOGW(TAG, "建连期间收到掉线通知，放弃本次连接");
+        err = ESP_ERR_INVALID_STATE;
+        goto close_link;
+    }
+
     s_msg_id = 0;
-    s_connected = true;
     ESP_LOGI(TAG, "MQTT connected: %s:%u tls=%d", cfg->broker_host,
              (unsigned)cfg->broker_port, cfg->use_tls ? 1 : 0);
     err = ESP_OK;
@@ -246,7 +287,9 @@ esp_err_t bkl_mqtt_disconnect_graceful(void)
             ESP_LOGW(TAG, "QMTDISC 失败（%s）: %s", esp_err_to_name(err), line);
         }
         (void)at_ok("AT+QMTCLOSE=0", 5000);
+        taskENTER_CRITICAL(&s_state_mux);
         s_connected = false;
+        taskEXIT_CRITICAL(&s_state_mux);
     }
 
     xSemaphoreGive(s_lock);
@@ -297,7 +340,9 @@ esp_err_t bkl_mqtt_publish(const char *topic, const char *payload, size_t len,
 out:
     if (err != ESP_OK && err != ESP_ERR_INVALID_ARG) {
         /* 发布超时/异常通常意味着链路已断，清标志让 connect_task 重连。 */
+        taskENTER_CRITICAL(&s_state_mux);
         s_connected = false;
+        taskEXIT_CRITICAL(&s_state_mux);
     }
     xSemaphoreGive(s_lock);
     return err;

@@ -31,6 +31,9 @@ int main(void)
     CHECK(bkl_at_classify_line("ERROR", "+QMTOPEN:") == BKL_AT_LINE_ERROR);
     CHECK(bkl_at_classify_line("+CME ERROR: 516", "+QGPSLOC:") == BKL_AT_LINE_ERROR);
     CHECK(bkl_at_classify_line("+QMTOPEN: 0,0", "+QMTOPEN:") == BKL_AT_LINE_URC);
+    /* 模组重启的 RDY 必须按 URC 分发，否则会话失效不会被感知。 */
+    CHECK(bkl_at_classify_line("RDY", NULL) == BKL_AT_LINE_URC);
+    CHECK(bkl_at_classify_line("  RDY\r\n", NULL) == BKL_AT_LINE_URC);
     CHECK(bkl_at_classify_line("+QMTRECV: 0,1,\"v1/device/x/cmd\",42", "+QMTOPEN:") ==
           BKL_AT_LINE_URC);
     CHECK(bkl_at_classify_line("AT+QMTOPEN=0,\"h\",8883", "+QMTOPEN:") == BKL_AT_LINE_OTHER);

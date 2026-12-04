@@ -132,6 +132,10 @@ bkl_at_line_kind_t bkl_at_classify_line(const char *line, const char *expect_pre
     if (len >= 10 && strncmp(s, "+CME ERROR", 10) == 0) {
         return BKL_AT_LINE_ERROR;
     }
+    /* 模组重启会输出 RDY；必须按 URC 分发，用于清除会话/在线状态。 */
+    if (len == 3 && strncmp(s, "RDY", 3) == 0) {
+        return BKL_AT_LINE_URC;
+    }
     if (len > 0 && s[0] == '+') {
         /* 匹配响应与其它 URC 都由上层按 expect_prefix 决定是否消费。 */
         (void)expect_prefix;

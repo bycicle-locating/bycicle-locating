@@ -3,6 +3,7 @@
 
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -62,6 +63,19 @@ static int ram_read(void *ctx, uint32_t offset, void *dst, size_t len)
     }
     memcpy(dst, (const uint8_t *)ctx + offset, len);
     return 0;
+}
+
+/* 采样 push 与上传快照/提交互斥；发布等待发生在锁外。 */
+static SemaphoreHandle_t s_ring_lock;
+
+static void ring_lock(void *ctx)
+{
+    (void)xSemaphoreTake((SemaphoreHandle_t)ctx, portMAX_DELAY);
+}
+
+static void ring_unlock(void *ctx)
+{
+    (void)xSemaphoreGive((SemaphoreHandle_t)ctx);
 }
 
 /* --- 传输适配 --- */
@@ -281,11 +295,20 @@ void app_main(void)
         return;
     }
 
+    s_ring_lock = xSemaphoreCreateMutex();
+    if (s_ring_lock == NULL) {
+        ESP_LOGE(TAG, "ringbuf 互斥锁创建失败");
+        return;
+    }
+
     bkl_ringbuf_io_t io = {
         .write = ram_write,
         .read = ram_read,
         .ctx = s_records,
         .capacity = (uint32_t)sizeof(s_records),
+        .lock = ring_lock,
+        .unlock = ring_unlock,
+        .lock_ctx = s_ring_lock,
     };
     if (bkl_ringbuf_init(&s_ring, &io, sizeof(bkl_point_t)) != 0) {
         ESP_LOGE(TAG, "ringbuf 初始化失败");

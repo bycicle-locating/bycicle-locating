@@ -123,17 +123,19 @@ static esp_err_t query_with_retry(const char *cmd, const char *prefix, char *lin
 
 esp_err_t bkl_time_sync(uint32_t timeout_ms)
 {
-    TickType_t start = xTaskGetTickCount();
     char line[BKL_AT_LINE_MAX];
     int64_t epoch = 0;
 
-    uint32_t budget = remaining_ms(timeout_ms, start);
-    if (budget == 0) {
-        return ESP_ERR_TIMEOUT;
-    }
+    /* 前序源各占 1/3，保证 QLTS/CCLK 持续超时时 GNSS 仍有回退预算。 */
+    uint32_t qlts_ms = 0;
+    uint32_t cclk_ms = 0;
+    uint32_t gnss_ms = 0;
+    bkl_time_split_budget(timeout_ms, &qlts_ms, &cclk_ms, &gnss_ms);
+
     line[0] = '\0';
+    TickType_t q_start = xTaskGetTickCount();
     esp_err_t qerr = query_with_retry("AT+QLTS=2", "+QLTS:", line, sizeof(line),
-                                      timeout_ms, start);
+                                      qlts_ms, q_start);
     if (qerr == ESP_OK) {
         if (bkl_time_parse_qlts(line, &epoch) == 0) {
             esp_err_t err = accept_time(epoch, "QLTS");
@@ -147,14 +149,11 @@ esp_err_t bkl_time_sync(uint32_t timeout_ms)
         ESP_LOGW(TAG, "QLTS 查询失败（%s）: %s", esp_err_to_name(qerr), line);
     }
 
-    budget = remaining_ms(timeout_ms, start);
-    if (budget == 0) {
-        return ESP_ERR_TIMEOUT;
-    }
     epoch = 0;
     line[0] = '\0';
+    TickType_t c_start = xTaskGetTickCount();
     esp_err_t cerr = query_with_retry("AT+CCLK?", "+CCLK:", line, sizeof(line),
-                                      timeout_ms, start);
+                                      cclk_ms, c_start);
     if (cerr == ESP_OK) {
         if (bkl_time_parse_cclk(line, &epoch) == 0) {
             esp_err_t err = accept_time(epoch, "CCLK");
@@ -168,8 +167,9 @@ esp_err_t bkl_time_sync(uint32_t timeout_ms)
         ESP_LOGW(TAG, "CCLK 查询失败（%s）: %s", esp_err_to_name(cerr), line);
     }
 
+    TickType_t g_start = xTaskGetTickCount();
     for (;;) {
-        budget = remaining_ms(timeout_ms, start);
+        uint32_t budget = remaining_ms(gnss_ms, g_start);
         if (budget == 0) {
             break;
         }

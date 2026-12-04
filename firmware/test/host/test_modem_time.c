@@ -78,6 +78,18 @@ int main(void)
     CHECK(e == BKL_TIME_MAX_VALID_S - 1);
     CHECK(bkl_time_parse_qlts("+QLTS: \"2100/01/01,00:00:00+00\"", &e) == -1);
 
+    /* 预算必须给 GNSS 留出回退时间：前序源最多各占 1/3。 */
+    uint32_t q = 0;
+    uint32_t c = 0;
+    uint32_t g = 0;
+    bkl_time_split_budget(90000, &q, &c, &g);
+    CHECK(q == 30000 && c == 30000 && g == 30000);
+    bkl_time_split_budget(9000, &q, &c, &g);
+    CHECK(q == 3000 && c == 3000 && g == 3000);
+    bkl_time_split_budget(2, &q, &c, &g);
+    CHECK(q == 0 && c == 0 && g == 2);
+    bkl_time_split_budget(10000, NULL, NULL, NULL); /* 指针可空 */
+
     if (g_failures == 0) {
         printf("time parser tests passed\n");
         return 0;
