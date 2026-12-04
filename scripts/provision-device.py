@@ -95,6 +95,7 @@ def resolve_password(args: argparse.Namespace, out: Path) -> str:
     if args.generate_pass:
         password = secrets.token_urlsafe(24)
         pass_file = out.with_suffix(out.suffix + ".pass") if out.suffix else Path(str(out) + ".pass")
+        pass_file.parent.mkdir(parents=True, exist_ok=True)
         pass_file.write_text(password + "\n", encoding="utf-8")
         os.chmod(pass_file, 0o600)
         print(f"PASS_FILE: {pass_file}")
