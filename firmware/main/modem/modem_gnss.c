@@ -8,6 +8,7 @@
 #include "modem_at.h"
 
 static const char *TAG = "bkl.gnss";
+static bool s_gnss_on;
 
 esp_err_t bkl_gnss_init(void)
 {
@@ -16,13 +17,18 @@ esp_err_t bkl_gnss_init(void)
         ESP_LOGW(TAG, "AT+QGPS=1 失败（%s）", esp_err_to_name(err));
         return err;
     }
+    s_gnss_on = true;
     ESP_LOGI(TAG, "GNSS 已打开");
     return ESP_OK;
 }
 
 esp_err_t bkl_gnss_power(bool on)
 {
-    return bkl_at_cmd(on ? "AT+QGPS=1" : "AT+QGPS=0", "OK", NULL, 0, 5000);
+    esp_err_t err = bkl_at_cmd(on ? "AT+QGPS=1" : "AT+QGPS=0", "OK", NULL, 0, 5000);
+    if (err == ESP_OK) {
+        s_gnss_on = on;
+    }
+    return err;
 }
 
 esp_err_t bkl_gnss_read(bkl_gnss_fix_t *out)
@@ -34,17 +40,29 @@ esp_err_t bkl_gnss_read(bkl_gnss_fix_t *out)
     out->satellites = 0;
     out->sample.fix = BKL_FIX_NONE;
 
+    /* 启动时模组可能还没就绪；链路恢复后在这里补开 GNSS。
+     * 有些固件在 GPS 已开启时对 AT+QGPS=1 回 ERROR，所以失败也继续查询。 */
+    if (!s_gnss_on) {
+        (void)bkl_gnss_init();
+    }
+
     char line[BKL_AT_LINE_MAX];
     line[0] = '\0';
     esp_err_t err = bkl_at_cmd("AT+QGPSLOC?", "+QGPSLOC:", line, sizeof(line), 5000);
 
     /* 室内未定位是正常状态，不是故障。 */
     if (err == ESP_ERR_INVALID_RESPONSE && strstr(line, "516") != NULL) {
+        s_gnss_on = true; /* 能报 516 说明 GNSS 已开 */
         return ESP_ERR_NOT_FOUND;
     }
     if (err != ESP_OK) {
+        /* 模组复位或 GPS 被关闭时，下次读取会重新 AT+QGPS=1。 */
+        if (err == ESP_ERR_INVALID_RESPONSE || err == ESP_ERR_TIMEOUT) {
+            s_gnss_on = false;
+        }
         return err;
     }
+    s_gnss_on = true;
 
     bkl_point_t point = {0};
     uint8_t satellites = 0;
