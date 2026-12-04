@@ -106,6 +106,9 @@ esp_err_t bkl_mqtt_connect(const bkl_mqtt_config_t *cfg)
         }
     }
 
+    /* 冷启动或模组复位后 PDP 上下文可能未激活；已激活时该命令返回 ERROR，忽略。 */
+    (void)at_ok("AT+QIACT=1", 30000);
+
     if (cfg->use_tls && !s_ca_uploaded) {
         err = ensure_ca();
         if (err != ESP_OK) {
