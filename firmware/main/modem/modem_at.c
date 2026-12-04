@@ -1,5 +1,6 @@
 #include "modem_at.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "at_parser.h"
@@ -154,6 +155,14 @@ static void reader_task(void *arg)
 
     for (;;) {
         int n = uart_read_bytes(s_uart_num, chunk, sizeof(chunk), pdMS_TO_TICKS(20));
+        if (n > 0 && s_log_rx) {
+            char hex[3 * 16 + 1];
+            int hn = n > 16 ? 16 : n;
+            for (int i = 0; i < hn; i++) {
+                snprintf(hex + i * 3, 4, "%02X ", chunk[i]);
+            }
+            ESP_LOGI(TAG, "RX %d 字节: %s", n, hex);
+        }
         for (int i = 0; i < n; i++) {
             taskENTER_CRITICAL(&s_acc_lock);
             bool reset = s_acc_reset_req;
@@ -357,6 +366,32 @@ esp_err_t bkl_at_init(int uart_num, int tx_gpio, int rx_gpio, int baud)
     }
 
     s_uart_num = uart_num;
+
+    /* 内部自环：验证 UART 驱动收发链路，不依赖外部接线。 */
+    {
+        static const char msg[] = "BKL-UART-LOOP\r\n";
+        uint8_t echo[64];
+        (void)uart_set_loop_back(uart_num, true);
+        (void)uart_write_bytes(uart_num, msg, sizeof(msg) - 1);
+        (void)uart_wait_tx_done(uart_num, pdMS_TO_TICKS(200));
+        int rn = uart_read_bytes(uart_num, echo, sizeof(echo), pdMS_TO_TICKS(300));
+        (void)uart_set_loop_back(uart_num, false);
+        ESP_LOGI(TAG, "UART 内部自环：发送 %d 字节，收到 %d 字节",
+                 (int)(sizeof(msg) - 1), rn);
+        if (rn > 0) {
+            ESP_LOGI(TAG, "自环回显: %.*s", rn, (const char *)echo);
+        }
+    }
+
+    /* 自环测试的字节也会送到模组（TX 引脚已路由），先等它可能的 ERROR
+     * 到达并丢弃，避免污染随后的 AT 探测。 */
+    vTaskDelay(pdMS_TO_TICKS(80));
+    {
+        uint8_t sink[64];
+        while (uart_read_bytes(uart_num, sink, sizeof(sink), 0) > 0) {
+        }
+    }
+
     if (xTaskCreate(reader_task, "bkl_at_rx", 4096, NULL, 10, NULL) != pdPASS) {
         ESP_LOGE(TAG, "无法创建 AT 读任务");
         return ESP_ERR_NO_MEM;
@@ -400,14 +435,20 @@ static esp_err_t cmd_internal(const char *cmd, const char *expect_prefix,
         begin_command(expect_prefix);
 
         if (attempt > 0) {
+            /* 只复位累加器；uart_flush_input 与读任务争用 rx_mux，可能挂死。 */
             request_acc_reset();
-            uart_flush_input(s_uart_num);
         }
 
+        if (s_log_rx) {
+            ESP_LOGI(TAG, "TX(第 %d 次): %s", attempt + 1, cmd);
+        }
         if (send_cmd(cmd) != ESP_OK) {
             abort_command();
             result = ESP_FAIL;
             break;
+        }
+        if (s_log_rx) {
+            ESP_LOGI(TAG, "已发送，等待响应");
         }
 
         result = wait_result(timeout_ms, out, out_cap);
@@ -421,7 +462,6 @@ static esp_err_t cmd_internal(const char *cmd, const char *expect_prefix,
     if (result == ESP_ERR_TIMEOUT) {
         abort_command();
         request_acc_reset();
-        uart_flush_input(s_uart_num);
     }
 
     xSemaphoreGive(s_cmd_lock);
@@ -516,7 +556,6 @@ esp_err_t bkl_at_upload(const char *cmd, const char *prompt_line,
         s_prompt_armed = false;
         xSemaphoreGive(s_prompt_lock);
         request_acc_reset();
-        uart_flush_input(s_uart_num);
         xSemaphoreGive(s_cmd_lock);
         ESP_LOGW(TAG, "两段式命令等提示符超时: %s", cmd);
         return ESP_ERR_TIMEOUT;
@@ -539,7 +578,6 @@ esp_err_t bkl_at_upload(const char *cmd, const char *prompt_line,
     if (result == ESP_ERR_TIMEOUT) {
         abort_command();
         request_acc_reset();
-        uart_flush_input(s_uart_num);
     }
     xSemaphoreGive(s_cmd_lock);
     return result;
