@@ -140,7 +140,7 @@ static void connect_task(void *arg)
     (void)arg;
     for (;;) {
         if (!bkl_mqtt_connected()) {
-            if (!bkl_at_ready() && bkl_at_init(1, 17, 16, 115200) != ESP_OK) {
+            if (!bkl_at_ready() && bkl_at_init(1, 16, 17, 115200) != ESP_OK) {
                 ESP_LOGW(TAG, "模组仍无应答，30 s 后重试");
             } else {
                 const bkl_mqtt_config_t cfg = {
@@ -319,7 +319,7 @@ void app_main(void)
     if (bkl_power_init() != ESP_OK) {
         ESP_LOGW(TAG, "电源管理未就绪");
     }
-    if (bkl_at_init(1, 17, 16, 115200) != ESP_OK) {
+    if (bkl_at_init(1, 16, 17, 115200) != ESP_OK) {
         ESP_LOGW(TAG, "AT 引擎未就绪（无法连接模组）");
     }
     if (bkl_gnss_init() != ESP_OK) {

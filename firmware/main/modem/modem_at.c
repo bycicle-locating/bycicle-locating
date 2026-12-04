@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "at_parser.h"
+#include "driver/gpio.h"
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -359,6 +360,9 @@ esp_err_t bkl_at_init(int uart_num, int tx_gpio, int rx_gpio, int baud)
         ESP_LOGE(TAG, "UART 配置失败: %s", esp_err_to_name(err));
         return err;
     }
+    /* IDF 的 uart_set_pin 不给 RX 开内部上拉；电平转换为开漏时上升沿会变慢。 */
+    gpio_pullup_en((gpio_num_t)tx_gpio);
+    gpio_pullup_en((gpio_num_t)rx_gpio);
     err = uart_driver_install(uart_num, 4096, 4096, 0, NULL, 0);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "uart_driver_install(%d) 失败: %s", uart_num, esp_err_to_name(err));
