@@ -104,7 +104,7 @@ static int append_scaled(char *buf, size_t cap, int off, int64_t value,
     if (neg) {
         off = appendf(buf, cap, off, "-");
     }
-    off = appendf(buf, cap, off, "%llu", (unsigned long long)whole);
+    off = appendf(buf, cap, off, "%lu", (unsigned long)whole); /* 协议数值 < 2^32 */
     if (decimals > 0 && off >= 0) {
         off = appendf(buf, cap, off, ".");
         /* 补足前导零：0.05 而不是 0.5 */
@@ -116,7 +116,7 @@ static int append_scaled(char *buf, size_t cap, int off, int64_t value,
             }
             cut /= 10;
         }
-        off = appendf(buf, cap, off, "%llu", (unsigned long long)frac);
+        off = appendf(buf, cap, off, "%lu", (unsigned long)frac);
     }
     return off;
 }

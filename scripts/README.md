@@ -9,6 +9,7 @@
 | `mpy-exec.ps1` | Windows PowerShell | 通过 MicroPython raw REPL 在板子上执行一段代码 |
 | `at-probe.py` | 设备端（MicroPython） | 用 UART 给 EC800M 发 AT 指令，验证模组与接线 |
 | `net-probe.py` | 设备端（MicroPython） | 验证 APN、PDP 激活与 DNS（MQTT 的前置条件） |
+| `provision-device.py` | 开发机 Python | 生成设备 NVS 镜像（device_id + MQTT 凭据） |
 
 ## 典型流程（板子已刷 MicroPython 时）
 
@@ -19,6 +20,32 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/serial-diag.ps1 -Por
 # 2. 验证 4G 模组接线与 SIM 状态
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/mpy-exec.ps1 `
     -CodeFile scripts/at-probe.py -Port COM4 -TimeoutMs 25000
+```
+
+## provision-device.py
+
+生成设备 NVS 镜像（`device_id` / MQTT 主机 / 用户名 / 密码），用于 M1a 真机联调。
+
+```bash
+python scripts/provision-device.py \
+  --device-id BKL-2026-990001 \
+  --mqtt-host mqtt.bycicle-locating.top \
+  --mqtt-pass '<broker-password>'
+```
+
+- 默认写到 `fwbuild/nvs.bin`（已被 `.gitignore` 忽略）。写到仓库内其它位置会被拒绝，除非加 `--force`。
+- 只生成 CSV、不生成镜像：加 `--csv-only`。
+- 不想在命令行里出现密码：用 `--generate-pass`，脚本会把密码写到 `<out>.pass`，不打印。
+- 生成后按脚本输出的命令烧录 NVS：`esptool write_flash 0x9000 <nvs.bin>`。
+- 服务器端 broker 必须用同一组用户名/密码：`mosquitto_passwd -b <passwd> <device-id> '<password>'`。
+- CSV/镜像含密码，**不要提交**；Windows 上 `chmod 0600` 只是 advisory，默认目录已被 Git 忽略。
+- **重刷已用设备时加 `--seq <上次值>`**：整个 NVS 分区会被覆盖，不带 seq 会从 1 重新计数，
+  后端按 `(device_id, seq)` 去重会吞掉重启后的新点。
+
+测试：
+
+```bash
+python -m unittest scripts/test_provision.py -v
 ```
 
 ## 两个容易踩的坑

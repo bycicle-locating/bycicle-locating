@@ -79,3 +79,15 @@ dist/
 # ESP-IDF export.bat 在 Windows 下生成的临时文件
 esp_idf_activate_*/
 tmphb_*
+
+# 公开 CA 证书可以提交（私钥仍由上面的 *.key/*.pem 规则禁止）
+!/firmware/main/certs/mqtt-ca.pem
+
+# 设备 provisioning 产物含 MQTT 密码（默认写到 fwbuild/）
+nvs.bin
+nvs.bin.*
+nvs.csv
+*.pass
+
+# Python 缓存
+__pycache__/

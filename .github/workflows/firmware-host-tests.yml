@@ -40,3 +40,58 @@ jobs:
 
       - name: 运行提示音单测
         run: ./test_audio
+
+      - name: 编译 AT 行分类器测试
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror \
+            -I main -I main/modem \
+            test/host/test_at_parser.c main/modem/at_parser.c \
+            -o test_at_parser
+
+      - name: 运行 AT 行分类器测试
+        run: ./test_at_parser
+
+      - name: 编译时间解析测试
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror \
+            -I main -I main/modem \
+            test/host/test_modem_time.c main/modem/modem_time_parse.c \
+            -o test_modem_time
+
+      - name: 运行时间解析测试
+        run: ./test_modem_time
+
+      - name: 编译 seq 持久化核心测试
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror \
+            -I main -I main/track \
+            test/host/test_seq_core.c main/track/seq_core.c \
+            -o test_seq_core
+
+      - name: 运行 seq 持久化核心测试
+        run: ./test_seq_core
+
+      - name: 编译 MQTT AT 拼装测试
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror \
+            -I main -I main/modem \
+            test/host/test_mqtt_at.c main/modem/mqtt_at.c \
+            -o test_mqtt_at
+
+      - name: 运行 MQTT AT 拼装测试
+        run: ./test_mqtt_at
+
+      - name: 编译 GNSS 解析测试
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror \
+            -I main -I main/modem -I test/host \
+            test/host/test_gnss_parse.c main/modem/gnss_parse.c \
+            main/modem/modem_time_parse.c main/app_types.c \
+            -o test_gnss_parse
+
+      - name: 运行 GNSS 解析测试
+        run: ./test_gnss_parse
+
+      - name: 运行设备 provisioning 测试
+        run: python scripts/test_provision.py -v
+        working-directory: ${{ github.workspace }}

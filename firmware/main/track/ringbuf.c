@@ -23,6 +23,20 @@ static int io_read(const bkl_ringbuf_t *rb, uint32_t offset, void *dst, size_t l
     return rb->io.read(rb->io.ctx, offset, dst, len);
 }
 
+static void rb_lock(const bkl_ringbuf_t *rb)
+{
+    if (rb->io.lock != NULL) {
+        rb->io.lock(rb->io.lock_ctx);
+    }
+}
+
+static void rb_unlock(const bkl_ringbuf_t *rb)
+{
+    if (rb->io.unlock != NULL) {
+        rb->io.unlock(rb->io.lock_ctx);
+    }
+}
+
 int bkl_ringbuf_init(bkl_ringbuf_t *rb, const bkl_ringbuf_io_t *io, uint32_t record_size)
 {
     if (rb == NULL || io == NULL || record_size == 0 || io->capacity < record_size) {
@@ -69,6 +83,8 @@ int bkl_ringbuf_push(bkl_ringbuf_t *rb, const bkl_point_t *point)
         return -1;
     }
 
+    rb_lock(rb);
+
     /* 满则丢最旧：旧点价值低于新点（protocol.md §8） */
     if (rb->count == rb->slots) {
         rb->tail = (rb->tail + 1) % rb->slots;
@@ -78,21 +94,48 @@ int bkl_ringbuf_push(bkl_ringbuf_t *rb, const bkl_point_t *point)
 
     /* 先落数据，再移动 head —— 顺序与文件头的一致性约定一致 */
     if (io_write(rb, slot_offset(rb, rb->head), point, sizeof(*point)) != 0) {
+        rb_unlock(rb);
         return -1;
     }
 
     rb->head = (rb->head + 1) % rb->slots;
     rb->count++;
+    rb_unlock(rb);
     return 0;
 }
 
 int bkl_ringbuf_peek(const bkl_ringbuf_t *rb, uint32_t index, bkl_point_t *out)
 {
-    if (rb == NULL || out == NULL || index >= rb->count) {
+    if (rb == NULL || out == NULL) {
         return -1;
     }
-    uint32_t slot = (rb->tail + index) % rb->slots;
-    return io_read(rb, slot_offset(rb, slot), out, sizeof(*out));
+    rb_lock(rb);
+    int rc = -1;
+    if (index < rb->count) {
+        uint32_t slot = (rb->tail + index) % rb->slots;
+        rc = io_read(rb, slot_offset(rb, slot), out, sizeof(*out));
+    }
+    rb_unlock(rb);
+    return rc;
+}
+
+int bkl_ringbuf_snapshot(bkl_ringbuf_t *rb, uint32_t index, bkl_point_t *out, uint32_t n)
+{
+    if (rb == NULL || out == NULL || rb->slots == 0) {
+        return -1;
+    }
+    rb_lock(rb);
+    uint32_t avail = index < rb->count ? rb->count - index : 0;
+    uint32_t take = n < avail ? n : avail;
+    for (uint32_t i = 0; i < take; i++) {
+        uint32_t slot = (rb->tail + index + i) % rb->slots;
+        if (io_read(rb, slot_offset(rb, slot), &out[i], sizeof(out[i])) != 0) {
+            rb_unlock(rb);
+            return -1;
+        }
+    }
+    rb_unlock(rb);
+    return (int)take;
 }
 
 int bkl_ringbuf_commit(bkl_ringbuf_t *rb, uint32_t n)
@@ -100,12 +143,38 @@ int bkl_ringbuf_commit(bkl_ringbuf_t *rb, uint32_t n)
     if (rb == NULL) {
         return -1;
     }
+    rb_lock(rb);
     if (n > rb->count) {
         n = rb->count;
     }
     rb->tail = (rb->tail + n) % rb->slots;
     rb->count -= n;
+    rb_unlock(rb);
     return 0;
+}
+
+int bkl_ringbuf_commit_until(bkl_ringbuf_t *rb, uint32_t last_seq)
+{
+    if (rb == NULL) {
+        return -1;
+    }
+    rb_lock(rb);
+    int rc = 0;
+    while (rb->count > 0) {
+        bkl_point_t p;
+        if (io_read(rb, slot_offset(rb, rb->tail), &p, sizeof(p)) != 0) {
+            rc = -1;
+            break;
+        }
+        /* 用有符号差比较，兼容 seq 回绕；队头已是新点就停。 */
+        if ((int32_t)(p.seq - last_seq) > 0) {
+            break;
+        }
+        rb->tail = (rb->tail + 1) % rb->slots;
+        rb->count--;
+    }
+    rb_unlock(rb);
+    return rc;
 }
 
 uint32_t bkl_ringbuf_count(const bkl_ringbuf_t *rb)

@@ -51,5 +51,8 @@ bkl_e7_t bkl_e7_from_deg(double deg);
 /* 定点 → 度。 */
 double bkl_e7_to_deg(bkl_e7_t v);
 
-/* 坐标与 fix 是否构成一个可上报的点。 */
+/* 坐标与 fix 是否合法（不看 seq；GNSS 解析阶段 seq 尚未分配）。 */
+bool bkl_point_coords_valid(const bkl_point_t *p);
+
+/* 坐标与 fix 合法且已分配 seq —— 可进入存储/上报。 */
 bool bkl_point_is_valid(const bkl_point_t *p);
