@@ -467,6 +467,10 @@ static esp_err_t cmd_internal(const char *cmd, const char *expect_prefix,
     xSemaphoreGive(s_cmd_lock);
 
     if (result != ESP_OK) {
+        /* 超时多半是链路掉了：清掉 ready，让 connect_task 重新走探测。 */
+        if (result == ESP_ERR_TIMEOUT) {
+            s_modem_ready = false;
+        }
         ESP_LOGW(TAG, "AT 命令失败: %s -> %s (%lld ms)", cmd, esp_err_to_name(result),
                  (long long)((xTaskGetTickCount() - start) * portTICK_PERIOD_MS));
     }

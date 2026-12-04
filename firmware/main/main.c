@@ -159,7 +159,8 @@ static void connect_task(void *arg)
                 }
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(30000));
+        /* 未连接时更频繁地重试，模组短暂醒来的窗口更容易被抓住。 */
+        vTaskDelay(pdMS_TO_TICKS(bkl_mqtt_connected() ? 30000 : 5000));
     }
 }
 

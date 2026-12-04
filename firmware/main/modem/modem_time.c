@@ -99,6 +99,28 @@ static uint32_t remaining_ms(uint32_t total_ms, TickType_t start)
     return elapsed < total_ms ? total_ms - elapsed : 0;
 }
 
+/* 链路不稳时不要把整个预算耗在一次等待上：按 4 s 分片重试。 */
+static esp_err_t query_with_retry(const char *cmd, const char *prefix, char *line,
+                                  size_t line_cap, uint32_t total_ms, TickType_t start)
+{
+    for (;;) {
+        uint32_t budget = remaining_ms(total_ms, start);
+        if (budget == 0) {
+            return ESP_ERR_TIMEOUT;
+        }
+        uint32_t slice = budget < 4000 ? budget : 4000;
+        line[0] = '\0';
+        esp_err_t err = bkl_at_cmd_once(cmd, prefix, line, line_cap, slice);
+        if (err == ESP_OK) {
+            return ESP_OK;
+        }
+        if (err != ESP_ERR_TIMEOUT) {
+            return err;
+        }
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+}
+
 esp_err_t bkl_time_sync(uint32_t timeout_ms)
 {
     TickType_t start = xTaskGetTickCount();
@@ -110,7 +132,8 @@ esp_err_t bkl_time_sync(uint32_t timeout_ms)
         return ESP_ERR_TIMEOUT;
     }
     line[0] = '\0';
-    esp_err_t qerr = bkl_at_cmd_once("AT+QLTS=2", "+QLTS:", line, sizeof(line), budget);
+    esp_err_t qerr = query_with_retry("AT+QLTS=2", "+QLTS:", line, sizeof(line),
+                                      timeout_ms, start);
     if (qerr == ESP_OK) {
         if (bkl_time_parse_qlts(line, &epoch) == 0) {
             esp_err_t err = accept_time(epoch, "QLTS");
@@ -130,7 +153,8 @@ esp_err_t bkl_time_sync(uint32_t timeout_ms)
     }
     epoch = 0;
     line[0] = '\0';
-    esp_err_t cerr = bkl_at_cmd_once("AT+CCLK?", "+CCLK:", line, sizeof(line), budget);
+    esp_err_t cerr = query_with_retry("AT+CCLK?", "+CCLK:", line, sizeof(line),
+                                      timeout_ms, start);
     if (cerr == ESP_OK) {
         if (bkl_time_parse_cclk(line, &epoch) == 0) {
             esp_err_t err = accept_time(epoch, "CCLK");
