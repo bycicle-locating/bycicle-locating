@@ -108,6 +108,26 @@ int bkl_ringbuf_commit(bkl_ringbuf_t *rb, uint32_t n)
     return 0;
 }
 
+int bkl_ringbuf_commit_until(bkl_ringbuf_t *rb, uint32_t last_seq)
+{
+    if (rb == NULL) {
+        return -1;
+    }
+    while (rb->count > 0) {
+        bkl_point_t p;
+        if (io_read(rb, slot_offset(rb, rb->tail), &p, sizeof(p)) != 0) {
+            return -1;
+        }
+        /* 用有符号差比较，兼容 seq 回绕；队头已是新点就停。 */
+        if ((int32_t)(p.seq - last_seq) > 0) {
+            break;
+        }
+        rb->tail = (rb->tail + 1) % rb->slots;
+        rb->count--;
+    }
+    return 0;
+}
+
 uint32_t bkl_ringbuf_count(const bkl_ringbuf_t *rb)
 {
     return rb != NULL ? rb->count : 0;

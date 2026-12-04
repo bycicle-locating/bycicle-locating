@@ -16,6 +16,10 @@
 /* 时间是否落在 [2020-01-01, 2100-01-01) 内。 */
 bool bkl_time_is_valid(int64_t epoch_s);
 
+/* 由 UTC 年月日时分秒换算 epoch；字段越界或时间不在合理范围返回 -1。 */
+int bkl_time_epoch_utc(int year, int month, int day, int hour, int minute, int second,
+                       int64_t *epoch_s);
+
 /* 接受 "+QLTS: \"yy/MM/dd,hh:mm:ss±zz[,dst]\"" 或 "+CCLK: ..."；
  * 也接受不带前缀/引号的同类日期串。±zz 为 15 分钟时区步长。
  * 返回 0 成功；-1 格式错误、字段越界或时间不在合理范围。 */

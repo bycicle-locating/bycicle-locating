@@ -54,6 +54,10 @@ int bkl_ringbuf_peek(const bkl_ringbuf_t *rb, uint32_t index, bkl_point_t *out);
 /* 丢弃最旧的 n 条（上报成功后调用）。 */
 int bkl_ringbuf_commit(bkl_ringbuf_t *rb, uint32_t n);
 
+/* 丢弃队头中 seq <= last_seq 的记录（上报成功后按实际确认的 seq 提交）。
+ * 发布期间采样可能写入新点并在缓冲满时挤掉队头，因此不能用条数提交。 */
+int bkl_ringbuf_commit_until(bkl_ringbuf_t *rb, uint32_t last_seq);
+
 uint32_t bkl_ringbuf_count(const bkl_ringbuf_t *rb);
 uint32_t bkl_ringbuf_dropped(const bkl_ringbuf_t *rb);
 

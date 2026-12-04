@@ -18,12 +18,9 @@ double bkl_e7_to_deg(bkl_e7_t v)
     return (double)v / 10000000.0;
 }
 
-bool bkl_point_is_valid(const bkl_point_t *p)
+bool bkl_point_coords_valid(const bkl_point_t *p)
 {
     if (p == NULL) {
-        return false;
-    }
-    if (p->seq == 0) {
         return false;
     }
     /* 纬度 ±90，经度 ±180，单位 1e-7 度 */
@@ -37,4 +34,9 @@ bool bkl_point_is_valid(const bkl_point_t *p)
         return false;
     }
     return true;
+}
+
+bool bkl_point_is_valid(const bkl_point_t *p)
+{
+    return p != NULL && p->seq != 0 && bkl_point_coords_valid(p);
 }

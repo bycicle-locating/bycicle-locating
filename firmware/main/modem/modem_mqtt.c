@@ -21,7 +21,24 @@ extern const uint8_t mqtt_ca_pem_end[] asm("_binary_mqtt_ca_pem_end");
 static SemaphoreHandle_t s_lock;
 static volatile bool s_connected;
 static bool s_ca_uploaded;
+static bool s_urc_registered;
 static uint16_t s_msg_id;
+
+/* 运行在 AT 读任务上下文：只改连接标志，重连由 connect_task 负责。 */
+static int mqtt_urc_handler(const char *line, void *ctx)
+{
+    (void)ctx;
+    int link = -1;
+    int code = -1;
+    if (bkl_mqtt_at_parse_stat(line, &link, &code) != 0 || link != 0) {
+        return 0;
+    }
+    if (s_connected) {
+        ESP_LOGW(TAG, "MQTT 连接被模组关闭（+QMTSTAT: %d），等待重连", code);
+    }
+    s_connected = false;
+    return 0;
+}
 
 static esp_err_t at_ok(const char *cmd, uint32_t timeout_ms)
 {
@@ -95,6 +112,16 @@ esp_err_t bkl_mqtt_connect(const bkl_mqtt_config_t *cfg)
         ESP_LOGE(TAG, "AT 引擎未就绪，不能连接 MQTT");
         err = ESP_ERR_INVALID_STATE;
         goto out;
+    }
+
+    /* 模组会在掉线时上报 +QMTSTAT；注册 URC 处理器以清除“假在线”。 */
+    if (!s_urc_registered) {
+        err = bkl_at_register_urc(mqtt_urc_handler, NULL);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "注册 MQTT URC 处理器失败（%s）", esp_err_to_name(err));
+            goto out;
+        }
+        s_urc_registered = true;
     }
 
     /* 连接路径也做时间门：冷启动时 boot 阶段可能还没拿到网络时间。 */
@@ -174,9 +201,11 @@ esp_err_t bkl_mqtt_connect(const bkl_mqtt_config_t *cfg)
         goto close_link;
     }
     int state = -1;
+    /* +QMTCONN: <link>,<result>,<ret_code>：
+     * result 0 表示收到 ACK，ret_code 是 broker 的 CONNACK（0 接受，1–5 拒绝）。 */
     if (bkl_mqtt_at_parse_conn(line, &link, &result, &state) != 0 ||
-        link != 0 || result != 0) {
-        ESP_LOGE(TAG, "QMTCONN 返回异常: %s", line);
+        link != 0 || result != 0 || state != 0) {
+        ESP_LOGE(TAG, "QMTCONN 被拒绝或异常: %s", line);
         err = ESP_ERR_INVALID_RESPONSE;
         goto close_link;
     }
@@ -266,6 +295,10 @@ esp_err_t bkl_mqtt_publish(const char *topic, const char *payload, size_t len,
     }
 
 out:
+    if (err != ESP_OK && err != ESP_ERR_INVALID_ARG) {
+        /* 发布超时/异常通常意味着链路已断，清标志让 connect_task 重连。 */
+        s_connected = false;
+    }
     xSemaphoreGive(s_lock);
     return err;
 }

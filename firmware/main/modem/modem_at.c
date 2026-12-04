@@ -54,6 +54,15 @@ static struct {
 static char s_stale_prefix[BKL_AT_LINE_MAX];
 static TickType_t s_stale_until;
 
+/* 日志脱敏：QMTCONN 携带设备密码，任何日志都不得输出原文。 */
+static const char *redacted_cmd(const char *cmd)
+{
+    if (cmd != NULL && strstr(cmd, "QMTCONN") != NULL) {
+        return "AT+QMTCONN=<redacted>";
+    }
+    return cmd;
+}
+
 static const char *skip_ws(const char *s)
 {
     while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') {
@@ -444,7 +453,7 @@ static esp_err_t cmd_internal(const char *cmd, const char *expect_prefix,
         }
 
         if (s_log_rx) {
-            ESP_LOGI(TAG, "TX(第 %d 次): %s", attempt + 1, cmd);
+            ESP_LOGI(TAG, "TX(第 %d 次): %s", attempt + 1, redacted_cmd(cmd));
         }
         if (send_cmd(cmd) != ESP_OK) {
             abort_command();
@@ -459,7 +468,7 @@ static esp_err_t cmd_internal(const char *cmd, const char *expect_prefix,
         if (result == ESP_OK || result == ESP_ERR_INVALID_RESPONSE) {
             break;
         }
-        ESP_LOGW(TAG, "AT 超时: %s（第 %d 次）", cmd, attempt + 1);
+        ESP_LOGW(TAG, "AT 超时: %s（第 %d 次）", redacted_cmd(cmd), attempt + 1);
         abort_command();
     }
 
@@ -475,7 +484,7 @@ static esp_err_t cmd_internal(const char *cmd, const char *expect_prefix,
         if (result == ESP_ERR_TIMEOUT) {
             s_modem_ready = false;
         }
-        ESP_LOGW(TAG, "AT 命令失败: %s -> %s (%lu ms)", cmd, esp_err_to_name(result),
+        ESP_LOGW(TAG, "AT 命令失败: %s -> %s (%lu ms)", redacted_cmd(cmd), esp_err_to_name(result),
                  (unsigned long)((xTaskGetTickCount() - start) * portTICK_PERIOD_MS));
     }
     return result;
@@ -565,7 +574,7 @@ esp_err_t bkl_at_upload(const char *cmd, const char *prompt_line,
         xSemaphoreGive(s_prompt_lock);
         request_acc_reset();
         xSemaphoreGive(s_cmd_lock);
-        ESP_LOGW(TAG, "两段式命令等提示符超时: %s", cmd);
+        ESP_LOGW(TAG, "两段式命令等提示符超时: %s", redacted_cmd(cmd));
         return ESP_ERR_TIMEOUT;
     }
 

@@ -1,0 +1,8 @@
+# Quectel ECx00x/EG800K/EG810M/EG915N/EG950A GNSS Application Note
+# AT+QGPSLOC? example format (mode 0: ddmm.mmmmN/S, dddmm.mmmmE/W).
+# The date is moved to 2026 so it passes the firmware's 2020-2100 time window;
+# the field layout is the documented example. Confirm with a real outdoor
+# sample from the device before closing Task 12 of the M1a plan.
+# raw: +QGPSLOC: 130618.000,3150.8076N,11711.9039E,0.8,89.5,2,0.00,0.0,0.0,110926,12
+# expect: lat_e7=318467933 lon_e7=1171983983 speed_mm_s=0 course_cdeg=0 alt_cm=8950 fix=2 satellites=12 ts=1789131978
+# nofix: +CME ERROR: 516

@@ -26,3 +26,6 @@ int bkl_mqtt_at_parse_open(const char *line, int *link, int *result);
 int bkl_mqtt_at_parse_conn(const char *line, int *link, int *result, int *state);
 int bkl_mqtt_at_parse_pub(const char *line, int *link, uint16_t *msg_id, int *result);
 int bkl_mqtt_at_parse_qfupl(const char *line, size_t *size, uint32_t *checksum);
+
+/* +QMTSTAT: <link>,<code> —— 模组主动报告连接断开。 */
+int bkl_mqtt_at_parse_stat(const char *line, int *link, int *result);

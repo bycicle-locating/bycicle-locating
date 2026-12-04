@@ -100,6 +100,25 @@ static void civil_from_days(int64_t z, int *y, int *m, int *d)
     *y = yy + (*m <= 2 ? 1 : 0);
 }
 
+int bkl_time_epoch_utc(int year, int month, int day, int hour, int minute, int second,
+                       int64_t *epoch_s)
+{
+    if (epoch_s == NULL || month < 1 || month > 12 || day < 1 ||
+        day > days_in_month(year, month) || hour < 0 || hour > 23 ||
+        minute < 0 || minute > 59 || second < 0 || second > 59) {
+        return -1;
+    }
+
+    int64_t epoch = days_from_civil(year, month, day) * 86400 +
+                    (int64_t)hour * 3600 + (int64_t)minute * 60 + second;
+    if (!bkl_time_is_valid(epoch)) {
+        return -1;
+    }
+
+    *epoch_s = epoch;
+    return 0;
+}
+
 static int parse_datetime(const char *line, int64_t *epoch_s)
 {
     if (line == NULL || epoch_s == NULL) {

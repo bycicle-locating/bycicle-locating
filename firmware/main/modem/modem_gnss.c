@@ -80,6 +80,7 @@ esp_err_t bkl_gnss_read(bkl_gnss_fix_t *out)
 
     out->sample = point;
     out->satellites = satellites;
-    out->valid = bkl_point_is_valid(&point);
+    /* 解析阶段还没有分配 seq，这里只校验坐标与 fix。 */
+    out->valid = bkl_point_coords_valid(&point);
     return out->valid ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
 }

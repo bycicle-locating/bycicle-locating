@@ -252,6 +252,22 @@ int bkl_mqtt_at_parse_pub(const char *line, int *link, uint16_t *msg_id, int *re
     return 0;
 }
 
+int bkl_mqtt_at_parse_stat(const char *line, int *link, int *result)
+{
+    if (line == NULL || link == NULL || result == NULL) {
+        return -1;
+    }
+    long long v[2];
+    if (parse_fields(line, "+QMTSTAT:", 2, v) != 0 ||
+        v[0] < 0 || v[0] > BKL_MQTT_ID_MAX ||
+        v[1] < INT32_MIN || v[1] > INT32_MAX) {
+        return -1;
+    }
+    *link = (int)v[0];
+    *result = (int)v[1];
+    return 0;
+}
+
 int bkl_mqtt_at_parse_qfupl(const char *line, size_t *size, uint32_t *checksum)
 {
     if (size == NULL || checksum == NULL) {

@@ -105,8 +105,14 @@ bkl_upload_result_t bkl_uploader_step(bkl_uploader_t *up, int64_t now_s,
         return BKL_UPLOAD_ERROR;
     }
 
-    /* 发布成功才 commit：宁可重传，也不能丢点。 */
-    bkl_ringbuf_commit(up->ring, n);
+    /* 发布成功才 commit：宁可重传，也不能丢点。
+     * 用本批最后一条的 seq 提交——发布期间采样可能推进/挤掉队头。 */
+    uint32_t last_seq = up->batch[n - 1].seq;
+    if (bkl_ringbuf_commit_until(up->ring, last_seq) != 0) {
+        up->failures++;
+        up->next_attempt_s = now_s + backoff_delay(up->failures);
+        return BKL_UPLOAD_ERROR;
+    }
     up->failures = 0;
     up->next_attempt_s = 0;
     if (sent_out != NULL) {

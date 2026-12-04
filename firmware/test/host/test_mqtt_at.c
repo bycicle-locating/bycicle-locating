@@ -83,6 +83,17 @@ int main(void)
     CHECK(link == 0 && result == 0 && state == 0);
     CHECK(bkl_mqtt_at_parse_conn("+QMTCONN: 1,3,2", &link, &result, &state) == 0);
     CHECK(link == 1 && result == 3 && state == 2);
+    /* 第三个字段是 broker 的 CONNACK：4 = bad username/password，必须能被识别。 */
+    CHECK(bkl_mqtt_at_parse_conn("+QMTCONN: 0,0,4", &link, &result, &state) == 0);
+    CHECK(link == 0 && result == 0 && state == 4);
+
+    /* 模组主动上报掉线：+QMTSTAT: <link>,<code> */
+    CHECK(bkl_mqtt_at_parse_stat("+QMTSTAT: 0,1", &link, &result) == 0);
+    CHECK(link == 0 && result == 1);
+    CHECK(bkl_mqtt_at_parse_stat("  +QMTSTAT: 1,-1\r\n", &link, &result) == 0);
+    CHECK(link == 1 && result == -1);
+    CHECK(bkl_mqtt_at_parse_stat("+QMTSTAT: 0", &link, &result) == -1);
+    CHECK(bkl_mqtt_at_parse_stat(NULL, &link, &result) == -1);
 
     CHECK(bkl_mqtt_at_parse_pub("+QMTPUB: 0,7,0", &link, &msg_id, &result) == 0);
     CHECK(link == 0 && msg_id == 7 && result == 0);
