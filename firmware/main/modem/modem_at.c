@@ -19,6 +19,7 @@ static const char *TAG = "bkl.at";
 static int s_uart_num = -1;
 static bool s_uart_ready;
 static volatile bool s_modem_ready;
+static volatile bool s_log_rx;
 
 /* 串行化调用方；响应状态由 s_state_lock 保护。 */
 static SemaphoreHandle_t s_cmd_lock;
@@ -175,6 +176,9 @@ static void reader_task(void *arg)
 
             int r = bkl_at_line_acc_feed(&acc, c, line, sizeof(line));
             if (r == 1) {
+                if (s_log_rx) {
+                    ESP_LOGI(TAG, "RX: %s", line);
+                }
                 xSemaphoreTake(s_prompt_lock, portMAX_DELAY);
                 bool prompt = s_prompt_armed && s_prompt_prefix[0] != '\0' &&
                               line_matches(line, s_prompt_prefix);
@@ -308,11 +312,13 @@ esp_err_t bkl_at_init(int uart_num, int tx_gpio, int rx_gpio, int baud)
         if (s_modem_ready) {
             return ESP_OK;
         }
+        s_log_rx = true;
         esp_err_t err = bkl_at_cmd("AT", "OK", NULL, 0, BKL_AT_PROBE_TIMEOUT_MS);
         if (err == ESP_OK) {
             (void)bkl_at_cmd("ATE0", "OK", NULL, 0, BKL_AT_PROBE_TIMEOUT_MS);
             ESP_LOGI(TAG, "AT ready（重试成功）");
         }
+        s_log_rx = false;
         return err;
     }
 
@@ -336,17 +342,17 @@ esp_err_t bkl_at_init(int uart_num, int tx_gpio, int rx_gpio, int baud)
         .source_clk = UART_SCLK_DEFAULT,
     };
 
-    esp_err_t err = uart_driver_install(uart_num, 4096, 4096, 0, NULL, 0);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "uart_driver_install(%d) 失败: %s", uart_num, esp_err_to_name(err));
-        return err;
-    }
-    err = uart_param_config(uart_num, &cfg);
+    esp_err_t err = uart_param_config(uart_num, &cfg);
     if (err == ESP_OK) {
         err = uart_set_pin(uart_num, tx_gpio, rx_gpio, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
     }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "UART 配置失败: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = uart_driver_install(uart_num, 4096, 4096, 0, NULL, 0);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "uart_driver_install(%d) 失败: %s", uart_num, esp_err_to_name(err));
         return err;
     }
 
@@ -357,12 +363,15 @@ esp_err_t bkl_at_init(int uart_num, int tx_gpio, int rx_gpio, int baud)
     }
     s_uart_ready = true;
 
+    s_log_rx = true;
     err = bkl_at_cmd("AT", "OK", NULL, 0, BKL_AT_PROBE_TIMEOUT_MS);
     if (err != ESP_OK) {
+        s_log_rx = false;
         ESP_LOGW(TAG, "模组无应答（%s），UART 已就绪，可稍后重试", esp_err_to_name(err));
         return err;
     }
     (void)bkl_at_cmd("ATE0", "OK", NULL, 0, BKL_AT_PROBE_TIMEOUT_MS);
+    s_log_rx = false;
 
     ESP_LOGI(TAG, "AT ready (uart=%d tx=%d rx=%d baud=%d)", uart_num, tx_gpio, rx_gpio, baud);
     return ESP_OK;
