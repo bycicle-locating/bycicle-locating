@@ -1,6 +1,5 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../session.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../features/auth/presentation/login_page.dart';
@@ -10,6 +9,8 @@ import '../../features/map/presentation/map_page.dart';
 import '../../features/map/presentation/map_backdrop.dart';
 import '../../features/ride/presentation/ride_list_page.dart';
 import '../../features/settings/presentation/settings_page.dart';
+import '../map_access.dart';
+import '../session.dart';
 import 'main_shell.dart';
 
 /// 路由表。
@@ -19,15 +20,19 @@ import 'main_shell.dart';
 final appRouterProvider = Provider<GoRouter>((ref) {
   final refresh = ValueNotifier<int>(0);
   ref.listen(sessionProvider, (_, next) => refresh.value++);
+  ref.listen(mapAccessProvider, (_, next) => refresh.value++);
   String? pendingBind;
   final router = GoRouter(
     refreshListenable: refresh,
     redirect: (context, state) {
       final session = ref.read(sessionProvider);
+      final access = ref.read(mapAccessProvider);
       final signedIn = !session.isLoading &&
           !session.hasError &&
           session.valueOrNull != null;
-      if (!signedIn) {
+      if (!signedIn ||
+          access.hasError ||
+          access.valueOrNull != MapAccess.ready) {
         if (state.uri.path == '/bind') pendingBind = state.uri.toString();
         return state.uri.path == '/login' ? null : '/login';
       }
@@ -43,7 +48,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) => MainShell(
           navigationShell: navigationShell,
-          mapBackgroundBuilder: (sheet) => MapBackdrop(sheet: sheet),
+          showVehicleDetails: state.uri.path == '/map/device',
+          mapBackground: (focusVehicle, readCameraCenterY) => MapBackdrop(
+            focusVehicle: focusVehicle,
+            readCameraCenterY: readCameraCenterY,
+          ),
         ),
         branches: [
           StatefulShellBranch(
@@ -52,6 +61,13 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                 path: '/map',
                 pageBuilder: (context, state) => NoTransitionPage(
                     key: state.pageKey, child: const MapPage()),
+                routes: [
+                  GoRoute(
+                    path: 'device',
+                    pageBuilder: (context, state) => NoTransitionPage(
+                        key: state.pageKey, child: const DevicePage()),
+                  ),
+                ],
               ),
             ],
           ),
@@ -77,8 +93,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/device',
-        pageBuilder: (context, state) =>
-            floatingRoute(state, const DevicePage()),
+        redirect: (context, state) => '/map/device',
       ),
       GoRoute(
         path: '/device/pair',

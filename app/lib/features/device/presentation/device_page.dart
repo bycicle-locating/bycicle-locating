@@ -4,8 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/api/api_client.dart';
 import '../../../core/providers.dart';
+import '../../../core/router/main_shell.dart';
 import '../../../core/theme/app_surface.dart';
-import '../../../core/theme/floating_page.dart';
 
 class DevicePage extends ConsumerStatefulWidget {
   const DevicePage({super.key});
@@ -53,105 +53,101 @@ class _DevicePageState extends ConsumerState<DevicePage> {
     final devices = ref.watch(devicesProvider);
     final selected = ref.watch(selectedDeviceProvider);
     final target = ref.watch(selectedTelemetryTargetProvider);
-    return FloatingPage(
-      title: '车辆管理',
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            devices.when(
-              skipLoadingOnRefresh: false,
-              loading: () => const Padding(
-                  padding: EdgeInsets.all(32),
-                  child: CupertinoActivityIndicator()),
-              error: (e, _) => AppSurface(
-                  child: Column(children: [
-                const AppEmpty(
-                    icon: CupertinoIcons.wifi_exclamationmark, title: '无法加载车辆'),
-                Padding(
-                    padding: const EdgeInsets.only(bottom: 16),
-                    child: CupertinoButton(
-                        onPressed: () => ref.invalidate(devicesProvider),
-                        child: const Text('重试'))),
-              ])),
-              data: (items) => items.isEmpty
-                  ? const AppSurface(
-                      child: AppEmpty(
-                          icon: Icons.pedal_bike,
-                          title: '尚未绑定车辆',
-                          message: '点击右上角 + 添加车辆。'))
-                  : AppSurface(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Column(children: [
-                        for (final device in items) ...[
-                          CupertinoListTile(
-                            title: Text(device.label ?? device.id),
-                            subtitle: Text(device.id),
-                            trailing: selected?.id == device.id
-                                ? Icon(CupertinoIcons.check_mark,
-                                    color:
-                                        CupertinoTheme.of(context).primaryColor)
-                                : null,
-                            onTap: _busy
-                                ? null
-                                : () => ref
-                                    .read(selectedDeviceIdProvider.notifier)
-                                    .state = device.id,
-                          ),
-                          if (device != items.last)
-                            Container(
-                                height: .5,
-                                margin:
-                                    const EdgeInsets.symmetric(horizontal: 16),
-                                color: CupertinoColors.separator
-                                    .resolveFrom(context)),
-                        ],
-                      ])),
-            ),
-            if (selected != null &&
-                !devices.isLoading &&
-                !devices.hasError) ...[
-              if (target != null) ...[
-                const SizedBox(height: 16),
-                _TelemetryStatus(target: target),
-              ],
+    return SingleChildScrollView(
+      controller: PanelScrollScope.of(context, 0),
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          devices.when(
+            skipLoadingOnRefresh: false,
+            loading: () => const Padding(
+                padding: EdgeInsets.all(32),
+                child: CupertinoActivityIndicator()),
+            error: (e, _) => AppSurface(
+                child: Column(children: [
+              const AppEmpty(
+                  icon: CupertinoIcons.wifi_exclamationmark, title: '无法加载车辆'),
+              Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: CupertinoButton(
+                      onPressed: () => ref.invalidate(devicesProvider),
+                      child: const Text('重试'))),
+            ])),
+            data: (items) => items.isEmpty
+                ? const AppSurface(
+                    child: AppEmpty(
+                        icon: Icons.pedal_bike,
+                        title: '尚未绑定车辆',
+                        message: '点击右上角 + 添加车辆。'))
+                : AppSurface(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Column(children: [
+                      for (final device in items) ...[
+                        CupertinoListTile(
+                          title: Text(device.label ?? device.id),
+                          subtitle: Text(device.id),
+                          trailing: selected?.id == device.id
+                              ? Icon(CupertinoIcons.check_mark,
+                                  color:
+                                      CupertinoTheme.of(context).primaryColor)
+                              : null,
+                          onTap: _busy
+                              ? null
+                              : () => ref
+                                  .read(selectedDeviceIdProvider.notifier)
+                                  .state = device.id,
+                        ),
+                        if (device != items.last)
+                          Container(
+                              height: .5,
+                              margin:
+                                  const EdgeInsets.symmetric(horizontal: 16),
+                              color: CupertinoColors.separator
+                                  .resolveFrom(context)),
+                      ],
+                    ])),
+          ),
+          if (selected != null && !devices.isLoading && !devices.hasError) ...[
+            if (target != null) ...[
               const SizedBox(height: 16),
-              AppSurface(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Column(children: [
-                    CupertinoListTile(
-                        title: const Text('车型'),
-                        additionalInfo: Text(
-                            selected.model.isEmpty ? '暂无' : selected.model)),
-                    CupertinoListTile(
-                        title: const Text('固件'),
-                        additionalInfo: Text(selected.firmware ?? '暂无')),
-                    CupertinoListTile(
-                        title: const Text('最后在线'),
-                        subtitle: Text(
-                            selected.lastSeenAt?.toLocal().toString() ?? '暂无')),
-                  ])),
-              if (_error != null)
-                Padding(
-                    padding: const EdgeInsets.only(top: 16),
-                    child: Text(_error!,
-                        textAlign: TextAlign.center,
+              _TelemetryStatus(target: target),
+            ],
+            const SizedBox(height: 16),
+            AppSurface(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Column(children: [
+                  CupertinoListTile(
+                      title: const Text('车型'),
+                      additionalInfo:
+                          Text(selected.model.isEmpty ? '暂无' : selected.model)),
+                  CupertinoListTile(
+                      title: const Text('固件'),
+                      additionalInfo: Text(selected.firmware ?? '暂无')),
+                  CupertinoListTile(
+                      title: const Text('最后在线'),
+                      subtitle: Text(
+                          selected.lastSeenAt?.toLocal().toString() ?? '暂无')),
+                ])),
+            if (_error != null)
+              Padding(
+                  padding: const EdgeInsets.only(top: 16),
+                  child: Text(_error!,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                          color:
+                              CupertinoColors.systemRed.resolveFrom(context)))),
+            const SizedBox(height: 8),
+            CupertinoButton(
+                onPressed: _busy ? null : () => _unbind(selected),
+                child: _busy
+                    ? const CupertinoActivityIndicator()
+                    : Text('解绑车辆',
                         style: TextStyle(
                             color: CupertinoColors.systemRed
                                 .resolveFrom(context)))),
-              const SizedBox(height: 8),
-              CupertinoButton(
-                  onPressed: _busy ? null : () => _unbind(selected),
-                  child: _busy
-                      ? const CupertinoActivityIndicator()
-                      : Text('解绑车辆',
-                          style: TextStyle(
-                              color: CupertinoColors.systemRed
-                                  .resolveFrom(context)))),
-            ],
           ],
-        ),
+        ],
       ),
     );
   }
