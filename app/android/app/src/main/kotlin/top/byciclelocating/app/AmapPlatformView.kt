@@ -6,7 +6,9 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
@@ -47,6 +49,12 @@ internal class AmapPlatformView(
     private var track = emptyList<LatLng>()
     private var deviceId: String? = null
     private var phonePoint: LatLng? = null
+    private var phoneMarker: Marker? = null
+    private val systemLocationListener = LocationListener { location ->
+        if (!disposed && resumed && locationEnabled) {
+            applyPhoneLocation(location.latitude, location.longitude)
+        }
+    }
     private var cameraCenterY: Double? = null
     private var focusVehicle = false
     private var focusPending = true
@@ -80,12 +88,13 @@ internal class AmapPlatformView(
             .myLocationType(MyLocationStyle.LOCATION_TYPE_LOCATION_ROTATE_NO_CENTER)
             .interval(4000)
         map.setOnMyLocationChangeListener { phoneLocation ->
-            if (phoneLocation != null) {
-                val point = LatLng(phoneLocation.latitude, phoneLocation.longitude)
+            // AMap 在无有效定位时会回调 0,0/acc=0；不要让它覆盖系统定位。
+            if (phoneLocation != null && phoneLocation.accuracy > 0f &&
+                (phoneLocation.latitude != 0.0 || phoneLocation.longitude != 0.0)
+            ) {
                 mapView.post {
                     if (!disposed && resumed && locationEnabled) {
-                        phonePoint = point
-                        focusIfReady()
+                        applyPhoneLocation(phoneLocation.latitude, phoneLocation.longitude)
                     }
                 }
             }
@@ -144,6 +153,60 @@ internal class AmapPlatformView(
         if (locationEnabled != enabled) {
             locationEnabled = enabled
             map.isMyLocationEnabled = enabled
+            if (enabled) startSystemLocation() else stopSystemLocation()
+        }
+        focusIfReady()
+    }
+
+    private fun startSystemLocation() {
+        val manager = locationManager ?: return
+        try {
+            manager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)?.let {
+                applyPhoneLocation(it.latitude, it.longitude)
+            }
+            manager.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let {
+                applyPhoneLocation(it.latitude, it.longitude)
+            }
+            manager.requestLocationUpdates(
+                LocationManager.NETWORK_PROVIDER,
+                4_000L,
+                0f,
+                systemLocationListener,
+                Looper.getMainLooper(),
+            )
+            manager.requestLocationUpdates(
+                LocationManager.GPS_PROVIDER,
+                4_000L,
+                0f,
+                systemLocationListener,
+                Looper.getMainLooper(),
+            )
+        } catch (_: SecurityException) {
+        } catch (_: IllegalArgumentException) {
+        }
+    }
+
+    private fun stopSystemLocation() {
+        try {
+            locationManager?.removeUpdates(systemLocationListener)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    private fun applyPhoneLocation(latitude: Double, longitude: Double) {
+        if (latitude == 0.0 && longitude == 0.0) return
+        val point = LatLng(latitude, longitude)
+        phonePoint = point
+        val existing = phoneMarker
+        if (existing == null) {
+            phoneMarker = map.addMarker(
+                MarkerOptions()
+                    .position(point)
+                    .icon(mapIcon(R.drawable.map_marker_phone))
+                    .anchor(0.5f, 0.5f),
+            )
+        } else {
+            existing.position = point
         }
         focusIfReady()
     }
