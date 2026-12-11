@@ -6,14 +6,16 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.location.LocationListener
 import android.location.LocationManager
+import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import com.amap.api.maps.AMapOptions
 import com.amap.api.maps.CameraUpdateFactory
 import com.amap.api.maps.CoordinateConverter
-import com.amap.api.maps.TextureMapView
+import com.amap.api.maps.MapView
 import com.amap.api.maps.model.BitmapDescriptor
 import com.amap.api.maps.model.BitmapDescriptorFactory
 import com.amap.api.maps.model.LatLng
@@ -33,7 +35,7 @@ internal class AmapPlatformView(
     messenger: BinaryMessenger,
     private val onDisposed: (AmapPlatformView) -> Unit,
 ) : PlatformView {
-    private val mapView = TextureMapView(context).apply { onCreate(null) }
+    private val mapView = MapView(context).apply { onCreate(null) }
     private val map = mapView.map
     private val density = context.resources.displayMetrics.density
     private val locationManager = context.getSystemService(LocationManager::class.java)
@@ -47,6 +49,12 @@ internal class AmapPlatformView(
     private var track = emptyList<LatLng>()
     private var deviceId: String? = null
     private var phonePoint: LatLng? = null
+    private var phoneMarker: Marker? = null
+    private val systemLocationListener = LocationListener { location ->
+        if (!disposed && resumed && locationEnabled) {
+            applyPhoneLocation(location.latitude, location.longitude, fromWgs84 = true)
+        }
+    }
     private var cameraCenterY: Double? = null
     private var focusVehicle = false
     private var focusPending = true
@@ -80,12 +88,13 @@ internal class AmapPlatformView(
             .myLocationType(MyLocationStyle.LOCATION_TYPE_LOCATION_ROTATE_NO_CENTER)
             .interval(4000)
         map.setOnMyLocationChangeListener { phoneLocation ->
-            if (phoneLocation != null) {
-                val point = LatLng(phoneLocation.latitude, phoneLocation.longitude)
+            // AMap 在无有效定位时会回调 0,0/acc=0；不要让它覆盖系统定位。
+            if (phoneLocation != null && phoneLocation.accuracy > 0f &&
+                (phoneLocation.latitude != 0.0 || phoneLocation.longitude != 0.0)
+            ) {
                 mapView.post {
                     if (!disposed && resumed && locationEnabled) {
-                        phonePoint = point
-                        focusIfReady()
+                        applyPhoneLocation(phoneLocation.latitude, phoneLocation.longitude, fromWgs84 = false)
                     }
                 }
             }
@@ -144,6 +153,62 @@ internal class AmapPlatformView(
         if (locationEnabled != enabled) {
             locationEnabled = enabled
             map.isMyLocationEnabled = enabled
+            if (enabled) startSystemLocation() else stopSystemLocation()
+        }
+        focusIfReady()
+    }
+
+    private fun startSystemLocation() {
+        val manager = locationManager ?: return
+        try {
+            manager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)?.let {
+                applyPhoneLocation(it.latitude, it.longitude, fromWgs84 = true)
+            }
+            manager.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let {
+                applyPhoneLocation(it.latitude, it.longitude, fromWgs84 = true)
+            }
+            manager.requestLocationUpdates(
+                LocationManager.NETWORK_PROVIDER,
+                4_000L,
+                0f,
+                systemLocationListener,
+                Looper.getMainLooper(),
+            )
+            manager.requestLocationUpdates(
+                LocationManager.GPS_PROVIDER,
+                4_000L,
+                0f,
+                systemLocationListener,
+                Looper.getMainLooper(),
+            )
+        } catch (_: SecurityException) {
+        } catch (_: IllegalArgumentException) {
+        }
+    }
+
+    private fun stopSystemLocation() {
+        try {
+            locationManager?.removeUpdates(systemLocationListener)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    private fun applyPhoneLocation(latitude: Double, longitude: Double, fromWgs84: Boolean) {
+        if (latitude == 0.0 && longitude == 0.0) return
+        val raw = LatLng(latitude, longitude)
+        // AMap 地图使用 GCJ-02；系统 LocationManager 返回 WGS-84，必须转换后再画点。
+        val point = if (fromWgs84) toMapPoint(raw) else raw
+        phonePoint = point
+        val existing = phoneMarker
+        if (existing == null) {
+            phoneMarker = map.addMarker(
+                MarkerOptions()
+                    .position(point)
+                    .icon(mapIcon(R.drawable.map_marker_phone))
+                    .anchor(0.5f, 0.5f),
+            )
+        } else {
+            existing.position = point
         }
         focusIfReady()
     }

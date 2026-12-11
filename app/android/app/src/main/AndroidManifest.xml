@@ -15,6 +15,10 @@
         <meta-data
             android:name="com.amap.api.v2.apikey"
             android:value="${amapAndroidKey}"/>
+        <!-- 高德定位 SDK 的蓝点/持续定位服务；缺它时 MyLocationStyle 不会更新。 -->
+        <service
+            android:name="com.amap.api.location.APSService"
+            android:exported="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

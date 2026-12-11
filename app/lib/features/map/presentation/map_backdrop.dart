@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -139,15 +140,32 @@ class _AmapViewState extends State<_AmapView> {
   }
 
   @override
-  Widget build(BuildContext context) => AndroidView(
+  Widget build(BuildContext context) => PlatformViewLink(
         viewType: _viewType,
-        gestureRecognizers: const {
-          Factory<EagerGestureRecognizer>(EagerGestureRecognizer.new),
-        },
-        onPlatformViewCreated: (id) {
-          if (!mounted) return;
-          _channel = MethodChannel('$_viewType/$id');
-          unawaited(_sync());
+        surfaceFactory: (context, controller) => AndroidViewSurface(
+          controller: controller as AndroidViewController,
+          gestureRecognizers: const {
+            Factory<EagerGestureRecognizer>(EagerGestureRecognizer.new),
+          },
+          hitTestBehavior: PlatformViewHitTestBehavior.opaque,
+        ),
+        onCreatePlatformView: (params) {
+          final controller = PlatformViewsService.initSurfaceAndroidView(
+            id: params.id,
+            viewType: _viewType,
+            layoutDirection: TextDirection.ltr,
+            creationParams: null,
+            creationParamsCodec: const StandardMessageCodec(),
+            onFocus: () => params.onFocusChanged(true),
+          );
+          controller.addOnPlatformViewCreatedListener((id) {
+            params.onPlatformViewCreated(id);
+            if (!mounted) return;
+            _channel = MethodChannel('$_viewType/$id');
+            unawaited(_sync());
+          });
+          controller.create();
+          return controller;
         },
       );
 }
