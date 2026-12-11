@@ -113,18 +113,16 @@ static bkl_publish_fn_t make_transport(void)
     return t;
 }
 
-static void publish_status(bool online)
+static esp_err_t build_status_payload(bool online, char *buf, size_t cap, size_t *len_out)
 {
     int64_t now_s = bkl_time_now_s();
     if (now_s == 0) {
-        ESP_LOGW(TAG, "时间无效，暂不发布 status");
-        return;
+        return ESP_ERR_INVALID_STATE;
     }
 
     uint32_t seq = 0;
     if (bkl_seq_next(&seq) != ESP_OK) {
-        ESP_LOGE(TAG, "status 取 seq 失败");
-        return;
+        return ESP_FAIL;
     }
 
     bkl_status_t st = {
@@ -137,44 +135,90 @@ static void publish_status(bool online)
         .ble_enabled = false,
         .battery = NULL,
     };
-    int n = bkl_proto_encode_status(s_status_scratch, sizeof(s_status_scratch), &st);
+    int n = bkl_proto_encode_status(buf, cap, &st);
     if (n < 0) {
-        ESP_LOGE(TAG, "status 编码失败");
-        return;
+        return ESP_ERR_INVALID_SIZE;
+    }
+    *len_out = (size_t)n;
+    return ESP_OK;
+}
+
+static esp_err_t publish_status(bool online)
+{
+    size_t len = 0;
+    esp_err_t err = build_status_payload(online, s_status_scratch,
+                                         sizeof(s_status_scratch), &len);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "status 生成失败（%s）", esp_err_to_name(err));
+        return err;
     }
 
-    esp_err_t err = bkl_mqtt_publish(s_topic_status, s_status_scratch, n, 1, true);
+    err = bkl_mqtt_publish(s_topic_status, s_status_scratch, len, 1, true);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "status 发布失败（%s）", esp_err_to_name(err));
+    } else {
+        ESP_LOGI(TAG, "status 已发布（online=%d, %u B）", online ? 1 : 0, (unsigned)len);
     }
+    return err;
 }
+
+/* 上次成功发布 status{online:true} 的时间；断线或发布失败后归零。 */
+static int64_t s_last_status_s;
 
 static void connect_task(void *arg)
 {
     (void)arg;
     for (;;) {
         if (!bkl_mqtt_connected()) {
+            s_last_status_s = 0;
             if (!bkl_at_ready() && bkl_at_init(1, 4, 17, 115200) != ESP_OK) {
-                ESP_LOGW(TAG, "模组仍无应答，30 s 后重试");
+                ESP_LOGW(TAG, "模组仍无应答，稍后重试");
+            } else if (bkl_time_now_s() == 0 && bkl_time_sync(90000) != ESP_OK) {
+                ESP_LOGW(TAG, "时间无效，暂不连接 MQTT");
             } else {
-                const bkl_mqtt_config_t cfg = {
-                    .broker_host = s_cfg.mqtt_host,
-                    .broker_port = s_cfg.mqtt_port,
-                    .client_id = s_cfg.device_id,
-                    .username = s_cfg.mqtt_user,
-                    .password = s_cfg.mqtt_pass,
-                    .use_tls = true,
-                };
-                esp_err_t err = bkl_mqtt_connect(&cfg);
-                if (err == ESP_OK) {
-                    publish_status(true);
+                /* 遗嘱的 ts 是连接时刻；生成失败就不建连，否则异常断电后无法转离线。 */
+                size_t will_len = 0;
+                esp_err_t werr = build_status_payload(false, s_status_scratch,
+                                                      sizeof(s_status_scratch), &will_len);
+                if (werr != ESP_OK) {
+                    ESP_LOGW(TAG, "无法生成遗嘱载荷（%s），稍后重试",
+                             esp_err_to_name(werr));
                 } else {
-                    ESP_LOGW(TAG, "MQTT 连接失败（%s），30 s 后重试", esp_err_to_name(err));
+                    const bkl_mqtt_config_t cfg = {
+                        .broker_host = s_cfg.mqtt_host,
+                        .broker_port = s_cfg.mqtt_port,
+                        .client_id = s_cfg.device_id,
+                        .username = s_cfg.mqtt_user,
+                        .password = s_cfg.mqtt_pass,
+                        .use_tls = true,
+                        .will_topic = s_topic_status,
+                        .will_payload = s_status_scratch,
+                        .will_payload_len = will_len,
+                    };
+                    esp_err_t err = bkl_mqtt_connect(&cfg);
+                    if (err == ESP_OK) {
+                        if (publish_status(true) == ESP_OK) {
+                            s_last_status_s = bkl_time_now_s();
+                        }
+                    } else {
+                        ESP_LOGW(TAG, "MQTT 连接失败（%s），稍后重试",
+                                 esp_err_to_name(err));
+                    }
+                }
+            }
+        } else {
+            /* protocol.md §6：status retained，上线即发，之后每 5 分钟刷新。 */
+            int64_t now_s = bkl_time_now_s();
+            if (now_s > 0 &&
+                (s_last_status_s == 0 || now_s - s_last_status_s >= 300)) {
+                if (publish_status(true) == ESP_OK) {
+                    s_last_status_s = now_s;
                 }
             }
         }
-        /* 未连接时更频繁地重试，模组短暂醒来的窗口更容易被抓住。 */
-        vTaskDelay(pdMS_TO_TICKS(bkl_mqtt_connected() ? 30000 : 5000));
+        /* 未连接时更频繁地重试，模组短暂醒来的窗口更容易被抓住；
+         * 已连接时用 10 s 粒度，保证 5 分钟刷新不会拖过久。 */
+        vTaskDelay(pdMS_TO_TICKS(bkl_mqtt_connected() ? 10000 : 5000));
     }
 }
 

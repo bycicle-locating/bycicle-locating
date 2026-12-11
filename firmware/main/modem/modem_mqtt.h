@@ -35,6 +35,11 @@ typedef struct {
     const char *username;      /* deviceId */
     const char *password;      /* NVS 中的 deviceSecret */
     bool        use_tls;
+    /* 遗嘱：上线前注册，异常断开时由 broker 发布 online:false。
+     * 三者必须同时提供；主题与载荷由调用方按协议生成。 */
+    const char *will_topic;
+    const char *will_payload;
+    size_t      will_payload_len;
 } bkl_mqtt_config_t;
 
 esp_err_t bkl_mqtt_connect(const bkl_mqtt_config_t *cfg);

@@ -56,6 +56,57 @@ int bkl_mqtt_at_conn(char *buf, size_t cap, int link, const char *client_id,
                            client_id, user, password));
 }
 
+/* 把 payload 追加进 AT 字符串：引号和反斜杠需要转义，控制字符直接拒绝。 */
+static int append_escaped(char *buf, size_t cap, size_t *off, const char *s, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7f) {
+            return -1;
+        }
+        if (c == '"' || c == '\\') {
+            if (*off + 1 >= cap) {
+                return -1;
+            }
+            buf[(*off)++] = '\\';
+        }
+        if (*off + 1 >= cap) {
+            return -1;
+        }
+        buf[(*off)++] = (char)c;
+    }
+    buf[*off] = '\0';
+    return 0;
+}
+
+int bkl_mqtt_at_will(char *buf, size_t cap, int link, const char *topic,
+                     const char *payload, size_t payload_len)
+{
+    if (buf == NULL || cap == 0 || !valid_id(link) ||
+        !safe_str(topic) || *topic == '\0' || strlen(topic) > 256U ||
+        payload == NULL || payload_len == 0 || payload_len > 256U) {
+        return -1;
+    }
+
+    /* 参数顺序：<client_idx>,<will_fg>,<will_qos>,<will_retain>,<will_topic>,<will_msg>。
+     * QoS 与 retain 固定为 1，见 docs/protocol.md §2.1。 */
+    int n = snprintf(buf, cap, "AT+QMTCFG=\"will\",%d,1,1,1,\"%s\",\"", link, topic);
+    if (n < 0 || (size_t)n >= cap) {
+        return -1;
+    }
+
+    size_t off = (size_t)n;
+    if (append_escaped(buf, cap, &off, payload, payload_len) != 0) {
+        return -1;
+    }
+    if (off + 1 >= cap) {
+        return -1;
+    }
+    buf[off++] = '"';
+    buf[off] = '\0';
+    return (int)off;
+}
+
 int bkl_mqtt_at_pubex(char *buf, size_t cap, int link, uint16_t msg_id, uint8_t qos,
                       bool retain, const char *topic, size_t payload_len)
 {

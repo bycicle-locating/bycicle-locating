@@ -491,6 +491,65 @@ static void test_ringbuf_snapshot_atomic(void)
     g_hook_ring = NULL;
 }
 
+/* ---------- 快照统计 ---------- */
+
+/* 批次条数与 dropped 必须在同一临界区读出，不能用无锁 getter 拼接。 */
+static void test_ringbuf_snapshot_stats(void)
+{
+    bkl_ringbuf_t rb;
+    bkl_ringbuf_io_t io = {
+        .write = mem_write,
+        .read = mem_read,
+        .ctx = g_slots,
+        .capacity = sizeof(g_slots),
+    };
+    CHECK(bkl_ringbuf_init(&rb, &io, sizeof(bkl_point_t)) == 0);
+    for (uint32_t i = 1; i <= 5; i++) {
+        push_point(&rb, i); /* 3 槽：丢弃 1、2，剩 3、4、5 */
+    }
+
+    bkl_point_t batch[3];
+    uint32_t dropped = 0;
+    CHECK(bkl_ringbuf_snapshot_ex(&rb, 0, batch, 3, &dropped) == 3);
+    CHECK(dropped == 2);
+    CHECK(batch[0].seq == 3 && batch[1].seq == 4 && batch[2].seq == 5);
+
+    push_point(&rb, 6); /* 再挤掉队头 3 */
+    CHECK(bkl_ringbuf_snapshot_ex(&rb, 0, batch, 3, &dropped) == 3);
+    CHECK(dropped == 3);
+    CHECK(batch[0].seq == 4 && batch[1].seq == 5 && batch[2].seq == 6);
+}
+
+/* 上传器发出的 dropped 必须来自快照时刻，而不是另一次无锁读取。 */
+static void test_uploader_dropped(void)
+{
+    bkl_ringbuf_t rb;
+    bkl_ringbuf_io_t io = {
+        .write = mem_write,
+        .read = mem_read,
+        .ctx = g_slots,
+        .capacity = sizeof(g_slots),
+    };
+    CHECK(bkl_ringbuf_init(&rb, &io, sizeof(bkl_point_t)) == 0);
+    for (uint32_t i = 1; i <= 5; i++) {
+        push_point(&rb, i);
+    }
+
+    g_publish_fail = 0;
+    g_publish_calls = 0;
+    bkl_publish_fn_t transport = { .publish = capture_publish, .ctx = NULL };
+    bkl_uploader_t up;
+    CHECK(bkl_uploader_init(&up, "BKL-2026-000123", "0.1.0",
+                            "v1/device/BKL-2026-000123/telemetry", transport, &rb, 3) == 0);
+
+    char scratch[4096];
+    uint32_t sent = 0;
+    CHECK(bkl_uploader_step(&up, 1793000000, scratch, sizeof(scratch), &sent) ==
+          BKL_UPLOAD_SENT);
+    CHECK(sent == 3);
+    CHECK(strstr(g_last_payload, "\"dropped\":2") != NULL);
+}
+
 int main(void)
 {
     test_fixed_point();
@@ -500,6 +559,8 @@ int main(void)
     test_uploader();
     test_uploader_commit_interleaved();
     test_ringbuf_snapshot_atomic();
+    test_ringbuf_snapshot_stats();
+    test_uploader_dropped();
 
     if (g_failures == 0) {
         printf("全部主机单测通过\n");

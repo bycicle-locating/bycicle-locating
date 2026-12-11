@@ -55,15 +55,17 @@ bkl_upload_result_t bkl_uploader_step(bkl_uploader_t *up, int64_t now_s,
         return BKL_UPLOAD_BACKOFF;
     }
 
-    uint32_t available = bkl_ringbuf_count(up->ring);
-    if (available == 0) {
+    /*
+     * 原子快照同时读出 dropped：批次条数与统计必须来自同一时刻。
+     * 不能先用无锁 count 判断是否有数据，否则采样并发时会拿到过期值。
+     */
+    uint32_t dropped = 0;
+    int got = bkl_ringbuf_snapshot_ex(up->ring, 0, up->batch,
+                                      up->max_points_per_batch, &dropped);
+    if (got == 0) {
         return BKL_UPLOAD_EMPTY;
     }
-
-    uint32_t want = available < up->max_points_per_batch ? available : up->max_points_per_batch;
-    /* 原子快照：采样不能插进批次中间，否则批次会不连续。 */
-    int got = bkl_ringbuf_snapshot(up->ring, 0, up->batch, want);
-    if (got <= 0) {
+    if (got < 0) {
         /* 读失败通常意味着存储介质出错，按可重试错误处理 */
         up->failures++;
         up->next_attempt_s = now_s + backoff_delay(up->failures);
@@ -81,7 +83,7 @@ bkl_upload_result_t bkl_uploader_step(bkl_uploader_t *up, int64_t now_s,
         .battery = NULL,
         .rsrp = 0,
         .has_net = false,
-        .dropped = bkl_ringbuf_dropped(up->ring),
+        .dropped = dropped,
     };
 
     int len = bkl_proto_encode_telemetry(scratch, scratch_cap, &envelope);

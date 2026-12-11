@@ -45,6 +45,29 @@ int main(void)
     CHECK(n > 0);
     CHECK(strcmp(buf, "AT+QSSLCFG=\"cacert\",0,\"/mqtt-ca.pem\"") == 0);
 
+    /* 遗嘱：JSON 里的引号必须转义成 AT 字符串形式，QoS 1、retained。 */
+    char will[512];
+    const char *will_json = "{\"v\":1,\"online\":false}";
+    n = bkl_mqtt_at_will(will, sizeof(will), 0,
+                         "v1/device/BKL-2026-000001/status",
+                         will_json, strlen(will_json));
+    CHECK(n == (int)strlen(will));
+    CHECK(strcmp(will,
+                 "AT+QMTCFG=\"will\",0,1,1,1,\"v1/device/BKL-2026-000001/status\","
+                 "\"{\\\"v\\\":1,\\\"online\\\":false}\"") == 0);
+
+    CHECK(bkl_mqtt_at_will(will, 16, 0, "t", "x", 1) == -1);
+    CHECK(bkl_mqtt_at_will(will, sizeof(will), 0, NULL, "x", 1) == -1);
+    CHECK(bkl_mqtt_at_will(will, sizeof(will), 0, "t", NULL, 1) == -1);
+    CHECK(bkl_mqtt_at_will(will, sizeof(will), 0, "t", "x", 0) == -1);
+    CHECK(bkl_mqtt_at_will(will, sizeof(will), 0, "t\"x", "x", 1) == -1);
+    CHECK(bkl_mqtt_at_will(will, sizeof(will), 0, "t", "a\nb", 3) == -1);
+
+    char long_payload[258];
+    memset(long_payload, 'a', 257);
+    long_payload[257] = '\0';
+    CHECK(bkl_mqtt_at_will(will, sizeof(will), 0, "t", long_payload, 257) == -1);
+
     /* 缓冲区不足 */
     CHECK(bkl_mqtt_at_open(buf, 8, 0, "h", 8883) == -1);
     CHECK(bkl_mqtt_at_conn(buf, 8, 0, "c", "u", "p") == -1);

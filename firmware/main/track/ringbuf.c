@@ -119,7 +119,8 @@ int bkl_ringbuf_peek(const bkl_ringbuf_t *rb, uint32_t index, bkl_point_t *out)
     return rc;
 }
 
-int bkl_ringbuf_snapshot(bkl_ringbuf_t *rb, uint32_t index, bkl_point_t *out, uint32_t n)
+int bkl_ringbuf_snapshot_ex(bkl_ringbuf_t *rb, uint32_t index, bkl_point_t *out,
+                            uint32_t n, uint32_t *dropped)
 {
     if (rb == NULL || out == NULL || rb->slots == 0) {
         return -1;
@@ -134,8 +135,16 @@ int bkl_ringbuf_snapshot(bkl_ringbuf_t *rb, uint32_t index, bkl_point_t *out, ui
             return -1;
         }
     }
+    if (dropped != NULL) {
+        *dropped = rb->dropped;
+    }
     rb_unlock(rb);
     return (int)take;
+}
+
+int bkl_ringbuf_snapshot(bkl_ringbuf_t *rb, uint32_t index, bkl_point_t *out, uint32_t n)
+{
+    return bkl_ringbuf_snapshot_ex(rb, index, out, n, NULL);
 }
 
 int bkl_ringbuf_commit(bkl_ringbuf_t *rb, uint32_t n)

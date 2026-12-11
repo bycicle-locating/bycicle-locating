@@ -15,6 +15,10 @@
 int bkl_mqtt_at_open(char *buf, size_t cap, int link, const char *host, uint16_t port);
 int bkl_mqtt_at_conn(char *buf, size_t cap, int link, const char *client_id,
                      const char *user, const char *password);
+/* 遗嘱：QoS 1、retained，payload 中的 '"' 与 '\\' 会转义成 AT 字符串形式。
+ * 必须在 AT+QMTOPEN 之前配置，且 will_msg 不超过 256 字节（Quectel 限制）。 */
+int bkl_mqtt_at_will(char *buf, size_t cap, int link, const char *topic,
+                     const char *payload, size_t payload_len);
 int bkl_mqtt_at_pubex(char *buf, size_t cap, int link, uint16_t msg_id, uint8_t qos,
                       bool retain, const char *topic, size_t payload_len);
 int bkl_mqtt_at_qfupl(char *buf, size_t cap, const char *path, size_t size,

@@ -40,7 +40,8 @@
 
 - 主题：`v1/device/{id}/status`
 - QoS 1，retained
-- 载荷：`{"v":1,"id":"<deviceId>","online":false,"ts":"<连接时刻>"}`
+- 载荷：`{"v":1,"id":"<deviceId>","seq":<连接时分配的序号>,"ts":"<连接时刻>","type":"status","online":false}`
+- `seq` 与普通 status 一样占用设备级单调计数器；信封要求 `seq > 0`、`ts` 非空、`type` 为 `status`。
 
 ### 2.2 ⚠️ 正常断连必须自己发离线状态
 

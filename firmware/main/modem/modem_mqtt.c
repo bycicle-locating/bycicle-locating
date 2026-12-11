@@ -110,6 +110,11 @@ esp_err_t bkl_mqtt_connect(const bkl_mqtt_config_t *cfg)
         cfg->username == NULL || cfg->password == NULL || cfg->broker_port == 0) {
         return ESP_ERR_INVALID_ARG;
     }
+    bool want_will = cfg->will_topic != NULL || cfg->will_payload != NULL;
+    if (want_will && (cfg->will_topic == NULL || cfg->will_payload == NULL ||
+                      cfg->will_payload_len == 0)) {
+        return ESP_ERR_INVALID_ARG;
+    }
     if (s_lock == NULL) {
         s_lock = xSemaphoreCreateMutex();
         if (s_lock == NULL) {
@@ -122,6 +127,7 @@ esp_err_t bkl_mqtt_connect(const bkl_mqtt_config_t *cfg)
 
     esp_err_t err;
     char cmd[256];
+    char will_cmd[512];
     char line[BKL_AT_LINE_MAX];
     int link = -1;
     int result = -1;
@@ -193,6 +199,25 @@ esp_err_t bkl_mqtt_connect(const bkl_mqtt_config_t *cfg)
         if (err != ESP_OK) {
             goto out;
         }
+    }
+
+    /*
+     * 遗嘱必须在 QMTOPEN 之前配置：模组只在 MQTT 会话未建立时接受 will。
+     * 异常断电/断网由 broker 代发 retained 的 online:false，避免后端一直显示在线。
+     */
+    if (want_will) {
+        if (bkl_mqtt_at_will(will_cmd, sizeof(will_cmd), 0, cfg->will_topic,
+                             cfg->will_payload, cfg->will_payload_len) < 0) {
+            ESP_LOGE(TAG, "遗嘱参数非法（主题或载荷超长）");
+            err = ESP_ERR_INVALID_ARG;
+            goto out;
+        }
+        err = at_ok(will_cmd, 5000);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "配置 MQTT 遗嘱失败（%s）", esp_err_to_name(err));
+            goto out;
+        }
+        ESP_LOGI(TAG, "MQTT 遗嘱已配置（%s）", cfg->will_topic);
     }
 
     if (bkl_mqtt_at_open(cmd, sizeof(cmd), 0, cfg->broker_host, cfg->broker_port) < 0) {

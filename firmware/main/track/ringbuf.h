@@ -60,6 +60,11 @@ int bkl_ringbuf_peek(const bkl_ringbuf_t *rb, uint32_t index, bkl_point_t *out);
  * 与采样互斥，保证批次内记录连续；发布等待必须在锁外。 */
 int bkl_ringbuf_snapshot(bkl_ringbuf_t *rb, uint32_t index, bkl_point_t *out, uint32_t n);
 
+/* 与 bkl_ringbuf_snapshot 相同，但在同一临界区读出 dropped 累计值。
+ * 上传器用它替代无锁的 count/dropped 读取，避免统计与批次来自不同时刻。 */
+int bkl_ringbuf_snapshot_ex(bkl_ringbuf_t *rb, uint32_t index, bkl_point_t *out,
+                            uint32_t n, uint32_t *dropped);
+
 /* 丢弃最旧的 n 条（上报成功后调用）。 */
 int bkl_ringbuf_commit(bkl_ringbuf_t *rb, uint32_t n);
 

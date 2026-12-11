@@ -1,6 +1,6 @@
 # 路线图
 
-M0 的 iOS 打包待验证。M1 的账号、车辆和遥测 API 已上线，MQTT 模拟上报到 App 地图已在隔离环境验证。Android 实体手机的公网账号与车辆流程、真实车载定位上报仍待验收。每个里程碑按各节退出标准验收。
+M0 的 iOS 打包待验证。M1 的账号、车辆和遥测 API 已上线，MQTT 模拟上报到 App 地图已在隔离环境验证。真实车载定位已于 2026-12-04 经 4G 上报入库；Android 实体手机的公网账号与车辆流程、App 真车闭环与离线补传仍待验收。每个里程碑按各节退出标准验收。
 
 ## M0 — 仓库骨架
 
@@ -25,16 +25,16 @@ M0 的 iOS 打包待验证。M1 的账号、车辆和遥测 API 已上线，MQTT
 - [x] 硬件 bring-up（2026-10-30）：ESP32-S3 + EC800MCNGB，`AT`/`ATI`/`AT+CPIN?`/`AT+CSQ`/`AT+CREG?`/`AT+CGREG?`
       全部正常，`AT+QGPS=1` 返回 OK，UART 为 GPIO17(TX)/GPIO16(RX)
 - [x] 数据链路：APN `CMNET`、`AT+CGATT?`=1、`AT+QIACT=1` 拿到 IP、DNS 可解析（运营商 CGNAT）
-- [ ] GNSS 室外首次定位（`AT+QGPSLOC?` 返回有效坐标与时间）
-- [ ] 模组侧 MQTT 连通：`AT+QMTOPEN` → `AT+QMTCONN` → `AT+QMTPUB`
+- [x] GNSS 室外首次定位（`AT+QGPSLOC?` 返回有效坐标与时间；2026-12-04 真机 3D fix）
+- [x] 模组侧 MQTT 连通：`AT+QMTOPEN` → `AT+QMTCONN` → `AT+QMTPUB`（2026-12-04 真机 TLS 上报）
 - [ ] ST25DV16K 接入：I²C 识别（读 UID）、NDEF 读写与读回校验、天线调谐后实测读距
 - [ ] 锁屏触碰实测：Android 与 iOS（Type 5 的后台读取得真机确认）
 - [x] 后端：MQTT TLS 订阅、协议校验、Postgres 遥测去重入库
 - [x] 后端：设备登记 CLI、车主位置与轨迹查询、按绑定时间过滤轨迹
 - [x] 后端：生产已连接 MQTT TLS Broker，公开遥测路由通过只读健康与鉴权检查（[部署与联调环境](deployment.md#4-联通验证)）
 - [x] 后端：用户注册/登录 + JWT + Postgres Store + 迁移脚本
-- [ ] 固件：`modem_at` 真实实现（UART + URC），`modem_mqtt` 完成 QMTOPEN/CONN/PUBEX
-- [ ] 固件：`track/ringbuf` 落 LittleFS，`uploader` 批量与退避
+- [x] 固件：`modem_at` 真实实现（UART + URC），`modem_mqtt` 完成 QMTOPEN/CONN/PUBEX
+- [ ] 固件：`track/ringbuf` 落 LittleFS，`uploader` 批量与退避（批量/退避已完成，LittleFS 待做）
 - [x] App：通过公网 API 注册、登录、恢复 JWT 会话、手动绑定、查看车辆列表与解绑，Android 模拟器通过验收
 - [ ] App：在 Android 实体手机上验证公网账号与车辆流程（[Issue #15](https://github.com/bycicle-locating/bycicle-locating/issues/15)）
 - [x] App：Android 模拟器通过本地后端读取 MQTT TLS 上报的测试数据，地图显示当前车辆的最新位置与最近轨迹
@@ -43,6 +43,8 @@ M0 的 iOS 打包待验证。M1 的账号、车辆和遥测 API 已上线，MQTT
 - [x] 公网 Mosquitto 已提供 TLS 入口，验证专用设备账号发布、后端账号订阅和跨设备写入拒绝
 
 **退出标准**：实机开机后 5 分钟内，App 上出现至少一个真实轨迹点；主动拔掉天线后数据不丢，复网后补传成功。
+
+> 注：数据不丢依赖 LittleFS 持久化缓冲（M1b）。当前是 64 条 RAM ringbuf，重启即丢，长断网会覆盖最旧点。
 
 ## M2 — 骑行记录
 

@@ -16,19 +16,21 @@
 | 信号 | `AT+CSQ` → `31,99`（满格） | AT 探测 |
 | 网络注册 | `AT+CREG?` / `AT+CGREG?` → `0,1`（已注册，含数据域） | AT 探测 |
 | GNSS | `AT+QGPS=1` → `OK`；`AT+QGPSLOC?` → `CME ERROR: 516`（室内未定位） | AT 探测 |
-| UART 接线 | TX=GPIO17、RX=GPIO16、115200 8N1，**已跑通** | `scripts/at-probe.py` |
+| UART 接线 | TX=GPIO4、RX=GPIO17、115200 8N1，**已跑通**（as-built；GPIO16 曾误接 5V 已弃用） | 固件实测 |
 | 模组供电 | 5 V（板载稳压），`PWRKEY` **未接也能自启** | 实测 |
 | APN / 网络 | `CMNET`；`TDD LTE`、`46000`、`LTE BAND 40`；`AT+CGATT?` → 1 | `scripts/net-probe.py` |
 | 数据链路 | `AT+QIACT=1` → OK；IP **`10.43.116.225`** | 同上 |
 | 外网 DNS | `www.baidu.com` → `36.152.44.132` | 同上 |
 | PSM | `AT+CPSMS?` 返回网络下发的 T3324/T3412，模组支持 PSM | 同上 |
+| IDF 固件端到端 | 室外 3D fix → TLS → MQTT 上报；生产库 `telemetry_points` 11 点（seq 3–13），`device_status.online=true` | PR #22 真机验收（2026-12-04） |
 
 > **⚠️ CGNAT 约束（影响架构，不只是硬件）**：模块拿到的是 `10.43.x.x` 私网地址，
 > 运营商 NAT 之后**后端无法主动连接设备**。所有通信必须由设备主动发起（MQTT 出站），
 > 这也正是 `docs/protocol.md` 采用 MQTT 发布/订阅的原因。
 > 因此"后端给设备发指令"只能通过 broker 中转，不能直连设备 IP。
 
-结论：**模组、SIM、数据链路与接线全部可用**。剩下的是 GNSS 室外定位与 MQTT 联通。
+结论：**模组、SIM、数据链路与接线全部可用**；IDF 固件已打通 MQTT TLS 上报与室外 GNSS 定位。
+NFC、音频细节、按键/灯板、电源与低功耗仍待真机验证。
 
 ## 1. 物料清单
 

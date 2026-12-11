@@ -7,8 +7,9 @@ ESP32 车载固件，ESP-IDF v5.x（C）。硬件见 [../docs/hardware.md](../do
 > - 纯 C 模块（`app_types` / `proto_encode` / `ringbuf` / `uploader` / `tone_gen`）：✅ 已用
 >   `-std=c11 -Wall -Wextra -Werror` 编译并通过主机单测，见 `test/host/test_core.c`
 >   与 `test/host/test_audio.c`。
-> - **硬件 bring-up（2026-10-30）**：✅ 模组 EC800MCNGB 已通过 UART1（GPIO17/16）验证——
+> - **硬件 bring-up（2026-10-30）**：✅ 模组 EC800MCNGB 已通过 UART1 验证——
 >   `AT` / `ATI` / `AT+CPIN?` / `AT+CSQ` / `AT+CREG?` / `AT+CGREG?` 全部正常，`AT+QGPS=1` 返回 OK。
+>   2026-12-04 起 as-built 引脚为 **TX=GPIO4、RX=GPIO17**（GPIO16 曾误接 5V 已弃用）。
 >   详见 `docs/hardware.md` §0。验证时板子跑的是 MicroPython，用的是 `scripts/at-probe.py`。
 > - ESP-IDF 部分（`main.c`、`modem/`、`ble/`、`power/`、`audio/audio_out.c`）：✅ 已用
 >   ESP-IDF v5.5.6 `idf.py build` 通过（2026-11-13，本地 `fwbuild/` 产物已链接 `bkl.audio`）；
@@ -25,10 +26,12 @@ ESP32 车载固件，ESP-IDF v5.x（C）。硬件见 [../docs/hardware.md](../do
 | `main/track/uploader` | ✅ 主机已验证 | 批量/退避/成功后 commit |
 | `main/audio/tone_gen` | ✅ 主机已验证 | 整数相位累加器合成方波与提示音段序列 |
 | `main/audio/audio_out` | ✅ 真机已发声 | I²S 数字功放输出（v5.5.6 构建通过；2026-11-20 真机提示音验证） |
-| `main/modem/modem_at` | ⛔ 桩 | AT 引擎（M1） |
-| `main/modem/modem_mqtt` | ⛔ 桩 | QMTOPEN/CONN/PUBEX（M1） |
-| `main/modem/modem_gnss` | ⛔ 桩 | QGPS 采样（M1） |
-| `main/ble/ble_status` | ⛔ 桩 | GATT 状态服务（M1） |
+| `main/track/seq_store` | ✅ 已实现 | NVS 持久化 seq；重启单调性待真机验收 |
+| `main/modem/modem_at` | ✅ 真机已验证 | AT 引擎（UART + 行解析 + URC） |
+| `main/modem/modem_mqtt` | ✅ 真机已验证 | QMTOPEN/CONN/PUBEX，TLS 私有 CA |
+| `main/modem/modem_gnss` | ✅ 真机已验证 | QGPS 采样，室外 3D fix |
+| `main/nfc/st25dv` | ⛔ 桩 | ST25DV16K 读写与 NDEF（M1b） |
+| `main/ble/ble_status` | ⛔ 桩 | GATT 状态服务（M1b） |
 | `main/power/power_mgr` | ⛔ 桩 | 睡眠与唤醒（M4） |
 
 提示音**不是**无源蜂鸣器：实物是 I²S 数字功放模块（见 `docs/hardware.md` §3.2），
@@ -119,9 +122,10 @@ main/
 ## M1 待办
 
 - [ ] `ringbuf` 换成 track 分区上的 LittleFS 后端，并把元数据写入 NVS
-- [ ] `modem_at` 的 UART + 行解析 + 超时
-- [ ] `modem_mqtt` 的 QMTOPEN/CONN/PUBEX 与断线重连
-- [ ] `modem_gnss` 的 QGPSLOC 解析（注意 km/h → m/s）
-- [ ] 采集任务与上报任务分离，用事件组驱动
+- [x] `modem_at` 的 UART + 行解析 + 超时
+- [x] `modem_mqtt` 的 QMTOPEN/CONN/PUBEX 与断线重连
+- [x] MQTT 遗嘱（LWT）与每 5 分钟 `status{online:true}` 刷新
+- [x] `modem_gnss` 的 QGPSLOC 解析（注意 km/h → m/s）
+- [x] 采集任务与上报任务分离
 - [ ] 真机确认三声完整播放、音量、可听距离和 `SD` 焊盘功能
 - [ ] 扩充主机单测：满盘、掉电恢复、时区边界（`epoch_to_civil`）
