@@ -13,7 +13,7 @@ import android.view.View
 import com.amap.api.maps.AMapOptions
 import com.amap.api.maps.CameraUpdateFactory
 import com.amap.api.maps.CoordinateConverter
-import com.amap.api.maps.TextureMapView
+import com.amap.api.maps.MapView
 import com.amap.api.maps.model.BitmapDescriptor
 import com.amap.api.maps.model.BitmapDescriptorFactory
 import com.amap.api.maps.model.LatLng
@@ -33,7 +33,7 @@ internal class AmapPlatformView(
     messenger: BinaryMessenger,
     private val onDisposed: (AmapPlatformView) -> Unit,
 ) : PlatformView {
-    private val mapView = TextureMapView(context).apply { onCreate(null) }
+    private val mapView = MapView(context).apply { onCreate(null) }
     private val map = mapView.map
     private val density = context.resources.displayMetrics.density
     private val locationManager = context.getSystemService(LocationManager::class.java)

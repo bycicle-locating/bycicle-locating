@@ -112,7 +112,7 @@ class _NativeMap {
 }
 
 Finder get _map => find.byWidgetPredicate(
-    (widget) => widget is AndroidView && widget.viewType == 'bkl/amap-view');
+    (widget) => widget is PlatformViewLink && widget.viewType == 'bkl/amap-view');
 
 Future<({ProviderContainer container, _NativeMap map})> _mount(
     WidgetTester tester, _TestApi first,
