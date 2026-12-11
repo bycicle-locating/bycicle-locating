@@ -52,7 +52,7 @@ internal class AmapPlatformView(
     private var phoneMarker: Marker? = null
     private val systemLocationListener = LocationListener { location ->
         if (!disposed && resumed && locationEnabled) {
-            applyPhoneLocation(location.latitude, location.longitude)
+            applyPhoneLocation(location.latitude, location.longitude, fromWgs84 = true)
         }
     }
     private var cameraCenterY: Double? = null
@@ -94,7 +94,7 @@ internal class AmapPlatformView(
             ) {
                 mapView.post {
                     if (!disposed && resumed && locationEnabled) {
-                        applyPhoneLocation(phoneLocation.latitude, phoneLocation.longitude)
+                        applyPhoneLocation(phoneLocation.latitude, phoneLocation.longitude, fromWgs84 = false)
                     }
                 }
             }
@@ -162,10 +162,10 @@ internal class AmapPlatformView(
         val manager = locationManager ?: return
         try {
             manager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)?.let {
-                applyPhoneLocation(it.latitude, it.longitude)
+                applyPhoneLocation(it.latitude, it.longitude, fromWgs84 = true)
             }
             manager.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let {
-                applyPhoneLocation(it.latitude, it.longitude)
+                applyPhoneLocation(it.latitude, it.longitude, fromWgs84 = true)
             }
             manager.requestLocationUpdates(
                 LocationManager.NETWORK_PROVIDER,
@@ -193,9 +193,11 @@ internal class AmapPlatformView(
         }
     }
 
-    private fun applyPhoneLocation(latitude: Double, longitude: Double) {
+    private fun applyPhoneLocation(latitude: Double, longitude: Double, fromWgs84: Boolean) {
         if (latitude == 0.0 && longitude == 0.0) return
-        val point = LatLng(latitude, longitude)
+        val raw = LatLng(latitude, longitude)
+        // AMap 地图使用 GCJ-02；系统 LocationManager 返回 WGS-84，必须转换后再画点。
+        val point = if (fromWgs84) toMapPoint(raw) else raw
         phonePoint = point
         val existing = phoneMarker
         if (existing == null) {
