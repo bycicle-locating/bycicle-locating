@@ -2,14 +2,22 @@ idf_component_register(
     SRCS
         "main.c"
         "app_types.c"
+        "dev_config.c"
         "proto/proto_encode.c"
         "track/ringbuf.c"
         "track/uploader.c"
+        "track/seq_core.c"
+        "track/seq_store.c"
         "audio/tone_gen.c"
         "audio/audio_out.c"
+        "modem/at_parser.c"
+        "modem/mqtt_at.c"
         "modem/modem_at.c"
         "modem/modem_mqtt.c"
         "modem/modem_gnss.c"
+        "modem/gnss_parse.c"
+        "modem/modem_time.c"
+        "modem/modem_time_parse.c"
         "ble/ble_status.c"
         "nfc/st25dv.c"
         "power/power_mgr.c"
@@ -27,6 +35,8 @@ idf_component_register(
         esp_timer
         driver
         esp_netif
+    EMBED_FILES
+        "certs/mqtt-ca.pem"
 )
 
 # driver 组件在 IDF 5.0/5.1 里包含 i2s_std，5.2+ 由 esp_driver_i2s 提供但 driver 仍做兼容转发，

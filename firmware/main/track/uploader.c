@@ -55,20 +55,23 @@ bkl_upload_result_t bkl_uploader_step(bkl_uploader_t *up, int64_t now_s,
         return BKL_UPLOAD_BACKOFF;
     }
 
-    uint32_t available = bkl_ringbuf_count(up->ring);
-    if (available == 0) {
+    /*
+     * 原子快照同时读出 dropped：批次条数与统计必须来自同一时刻。
+     * 不能先用无锁 count 判断是否有数据，否则采样并发时会拿到过期值。
+     */
+    uint32_t dropped = 0;
+    int got = bkl_ringbuf_snapshot_ex(up->ring, 0, up->batch,
+                                      up->max_points_per_batch, &dropped);
+    if (got == 0) {
         return BKL_UPLOAD_EMPTY;
     }
-
-    uint32_t n = available < up->max_points_per_batch ? available : up->max_points_per_batch;
-    for (uint32_t i = 0; i < n; i++) {
-        if (bkl_ringbuf_peek(up->ring, i, &up->batch[i]) != 0) {
-            /* 读失败通常意味着存储介质出错，按可重试错误处理 */
-            up->failures++;
-            up->next_attempt_s = now_s + backoff_delay(up->failures);
-            return BKL_UPLOAD_ERROR;
-        }
+    if (got < 0) {
+        /* 读失败通常意味着存储介质出错，按可重试错误处理 */
+        up->failures++;
+        up->next_attempt_s = now_s + backoff_delay(up->failures);
+        return BKL_UPLOAD_ERROR;
     }
+    uint32_t n = (uint32_t)got;
 
     bkl_telemetry_batch_t envelope = {
         .device_id = up->device_id,
@@ -80,7 +83,7 @@ bkl_upload_result_t bkl_uploader_step(bkl_uploader_t *up, int64_t now_s,
         .battery = NULL,
         .rsrp = 0,
         .has_net = false,
-        .dropped = bkl_ringbuf_dropped(up->ring),
+        .dropped = dropped,
     };
 
     int len = bkl_proto_encode_telemetry(scratch, scratch_cap, &envelope);
@@ -105,8 +108,14 @@ bkl_upload_result_t bkl_uploader_step(bkl_uploader_t *up, int64_t now_s,
         return BKL_UPLOAD_ERROR;
     }
 
-    /* 发布成功才 commit：宁可重传，也不能丢点。 */
-    bkl_ringbuf_commit(up->ring, n);
+    /* 发布成功才 commit：宁可重传，也不能丢点。
+     * 用本批最后一条的 seq 提交——发布期间采样可能推进/挤掉队头。 */
+    uint32_t last_seq = up->batch[n - 1].seq;
+    if (bkl_ringbuf_commit_until(up->ring, last_seq) != 0) {
+        up->failures++;
+        up->next_attempt_s = now_s + backoff_delay(up->failures);
+        return BKL_UPLOAD_ERROR;
+    }
     up->failures = 0;
     up->next_attempt_s = 0;
     if (sent_out != NULL) {

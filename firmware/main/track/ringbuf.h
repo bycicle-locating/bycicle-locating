@@ -26,6 +26,11 @@ typedef struct {
     int (*read)(void *ctx, uint32_t offset, void *dst, size_t len);
     void *ctx;
     uint32_t capacity;
+    /* 可选：保护多字段操作（push/peek/快照/提交）。主机单测传 NULL 即可。
+     * 发布等待不得持锁，否则采样会被长时间阻塞。 */
+    void (*lock)(void *lock_ctx);
+    void (*unlock)(void *lock_ctx);
+    void *lock_ctx;
 } bkl_ringbuf_io_t;
 
 typedef struct {
@@ -51,8 +56,21 @@ int bkl_ringbuf_push(bkl_ringbuf_t *rb, const bkl_point_t *point);
 /* 从最旧开始读取第 index 条（0 起）。越界返回 -1。 */
 int bkl_ringbuf_peek(const bkl_ringbuf_t *rb, uint32_t index, bkl_point_t *out);
 
+/* 原子快照：从第 index 条起最多复制 n 条，返回实际条数（0..n）或 -1。
+ * 与采样互斥，保证批次内记录连续；发布等待必须在锁外。 */
+int bkl_ringbuf_snapshot(bkl_ringbuf_t *rb, uint32_t index, bkl_point_t *out, uint32_t n);
+
+/* 与 bkl_ringbuf_snapshot 相同，但在同一临界区读出 dropped 累计值。
+ * 上传器用它替代无锁的 count/dropped 读取，避免统计与批次来自不同时刻。 */
+int bkl_ringbuf_snapshot_ex(bkl_ringbuf_t *rb, uint32_t index, bkl_point_t *out,
+                            uint32_t n, uint32_t *dropped);
+
 /* 丢弃最旧的 n 条（上报成功后调用）。 */
 int bkl_ringbuf_commit(bkl_ringbuf_t *rb, uint32_t n);
+
+/* 丢弃队头中 seq <= last_seq 的记录（上报成功后按实际确认的 seq 提交）。
+ * 发布期间采样可能写入新点并在缓冲满时挤掉队头，因此不能用条数提交。 */
+int bkl_ringbuf_commit_until(bkl_ringbuf_t *rb, uint32_t last_seq);
 
 uint32_t bkl_ringbuf_count(const bkl_ringbuf_t *rb);
 uint32_t bkl_ringbuf_dropped(const bkl_ringbuf_t *rb);

@@ -1,0 +1,16 @@
+# Mosquitto ACL 示例。实际文件在服务器的 /opt/bicycle-locating/mqtt/acl，不要提交密码。
+# 设备用户名 = deviceId；每个设备只允许读写自己的主题。
+
+user backend
+topic read v1/device/+/telemetry
+topic read v1/device/+/event
+topic read v1/device/+/status
+topic read v1/device/+/cmd/ack
+topic write v1/device/+/cmd
+
+user BKL-2026-990001
+topic read v1/device/BKL-2026-990001/cmd
+topic write v1/device/BKL-2026-990001/telemetry
+topic write v1/device/BKL-2026-990001/event
+topic write v1/device/BKL-2026-990001/status
+topic write v1/device/BKL-2026-990001/cmd/ack

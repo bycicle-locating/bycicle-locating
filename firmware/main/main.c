@@ -1,9 +1,9 @@
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -12,12 +12,15 @@
 #include "app_types.h"
 #include "audio_out.h"
 #include "ble_status.h"
+#include "dev_config.h"
 #include "modem_at.h"
 #include "modem_gnss.h"
 #include "modem_mqtt.h"
+#include "modem_time.h"
 #include "power_mgr.h"
 #include "proto_encode.h"
 #include "ringbuf.h"
+#include "seq_store.h"
 #include "st25dv.h"
 #include "uploader.h"
 
@@ -26,21 +29,25 @@ static const char *TAG = "bkl";
 /* TODO(M1): 改为由构建注入（git describe --tags）或编译期宏，避免手工漏改。 */
 #define BKL_FIRMWARE_VERSION "0.1.0"
 
-#define BKL_NVS_NAMESPACE "bkl"
-#define BKL_NVS_KEY_DEVICE_ID "device_id"
-
-/* 自检用的 RAM 后端：即使 flash 还没分区好，也能验证缓冲与编码链路。 */
-#define BKL_SELFTEST_RECORDS 8
-static bkl_point_t s_selftest_records[BKL_SELFTEST_RECORDS];
+/* M1a 使用 RAM 后端（64 条）；LittleFS 与离线补传属 M1b。 */
+#define BKL_RING_RECORDS 64
+static bkl_point_t s_records[BKL_RING_RECORDS];
 
 static bkl_ringbuf_t s_ring;
 static bkl_uploader_t s_uploader;
+
+static bkl_dev_config_t s_cfg;
+static char s_topic_telemetry[64];
+static char s_topic_status[64];
+static char s_scratch[4096];
+static char s_status_scratch[512];
+static volatile bool s_gps_fix;
 
 /* --- RAM 版存储后端 --- */
 
 static int ram_write(void *ctx, uint32_t offset, const void *src, size_t len)
 {
-    uint32_t cap = (uint32_t)(BKL_SELFTEST_RECORDS * sizeof(bkl_point_t));
+    uint32_t cap = (uint32_t)sizeof(s_records);
     if (offset > cap || len > cap - offset) {
         return -1;
     }
@@ -50,7 +57,7 @@ static int ram_write(void *ctx, uint32_t offset, const void *src, size_t len)
 
 static int ram_read(void *ctx, uint32_t offset, void *dst, size_t len)
 {
-    uint32_t cap = (uint32_t)(BKL_SELFTEST_RECORDS * sizeof(bkl_point_t));
+    uint32_t cap = (uint32_t)sizeof(s_records);
     if (offset > cap || len > cap - offset) {
         return -1;
     }
@@ -58,8 +65,22 @@ static int ram_read(void *ctx, uint32_t offset, void *dst, size_t len)
     return 0;
 }
 
-/* --- 传输适配：M1 换成真正走 bkl_mqtt_publish 的实现 --- */
+/* 采样 push 与上传快照/提交互斥；发布等待发生在锁外。 */
+static SemaphoreHandle_t s_ring_lock;
 
+static void ring_lock(void *ctx)
+{
+    (void)xSemaphoreTake((SemaphoreHandle_t)ctx, portMAX_DELAY);
+}
+
+static void ring_unlock(void *ctx)
+{
+    (void)xSemaphoreGive((SemaphoreHandle_t)ctx);
+}
+
+/* --- 传输适配 --- */
+
+#ifdef CONFIG_BKL_SELFTEST_ON_BOOT
 static int publish_via_log(void *ctx, const char *topic, const char *payload,
                            size_t len, bool retain)
 {
@@ -68,35 +89,199 @@ static int publish_via_log(void *ctx, const char *topic, const char *payload,
     ESP_LOGI(TAG, "publish %s (%u B): %.*s", topic, (unsigned)len, (int)len, payload);
     return 0;
 }
+#endif
+
+static int publish_via_mqtt(void *ctx, const char *topic, const char *payload,
+                            size_t len, bool retain)
+{
+    (void)ctx;
+    esp_err_t err = bkl_mqtt_publish(topic, payload, len, 1, retain);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "MQTT publish 失败（%s）", esp_err_to_name(err));
+        return -1;
+    }
+    return 0;
+}
 
 static bkl_publish_fn_t make_transport(void)
 {
+#ifdef CONFIG_BKL_SELFTEST_ON_BOOT
     bkl_publish_fn_t t = { .publish = publish_via_log, .ctx = NULL };
+#else
+    bkl_publish_fn_t t = { .publish = publish_via_mqtt, .ctx = NULL };
+#endif
     return t;
 }
 
-/* --- 设备身份：产线写入 NVS，缺失时用占位值以免刷机后直接不启动 --- */
-
-static void load_device_id(char *out, size_t cap)
+static esp_err_t build_status_payload(bool online, char *buf, size_t cap, size_t *len_out)
 {
-    nvs_handle_t h;
-    if (nvs_open(BKL_NVS_NAMESPACE, NVS_READONLY, &h) == ESP_OK) {
-        size_t len = cap;
-        if (nvs_get_str(h, BKL_NVS_KEY_DEVICE_ID, out, &len) == ESP_OK) {
-            nvs_close(h);
-            return;
-        }
-        nvs_close(h);
+    int64_t now_s = bkl_time_now_s();
+    if (now_s == 0) {
+        return ESP_ERR_INVALID_STATE;
     }
-    snprintf(out, cap, "BKL-0000-000000");
-    ESP_LOGW(TAG, "NVS 中没有 device_id，使用占位值 %s（产线未烧写？）", out);
+
+    uint32_t seq = 0;
+    if (bkl_seq_next(&seq) != ESP_OK) {
+        return ESP_FAIL;
+    }
+
+    bkl_status_t st = {
+        .device_id = s_cfg.device_id,
+        .firmware = BKL_FIRMWARE_VERSION,
+        .seq = seq,
+        .ts_s = now_s,
+        .online = online,
+        .gps_fix = s_gps_fix,
+        .ble_enabled = false,
+        .battery = NULL,
+    };
+    int n = bkl_proto_encode_status(buf, cap, &st);
+    if (n < 0) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    *len_out = (size_t)n;
+    return ESP_OK;
+}
+
+static esp_err_t publish_status(bool online)
+{
+    size_t len = 0;
+    esp_err_t err = build_status_payload(online, s_status_scratch,
+                                         sizeof(s_status_scratch), &len);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "status 生成失败（%s）", esp_err_to_name(err));
+        return err;
+    }
+
+    err = bkl_mqtt_publish(s_topic_status, s_status_scratch, len, 1, true);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "status 发布失败（%s）", esp_err_to_name(err));
+    } else {
+        ESP_LOGI(TAG, "status 已发布（online=%d, %u B）", online ? 1 : 0, (unsigned)len);
+    }
+    return err;
+}
+
+/* 上次成功发布 status{online:true} 的时间；断线或发布失败后归零。 */
+static int64_t s_last_status_s;
+
+static void connect_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        if (!bkl_mqtt_connected()) {
+            s_last_status_s = 0;
+            if (!bkl_at_ready() && bkl_at_init(1, 4, 17, 115200) != ESP_OK) {
+                ESP_LOGW(TAG, "模组仍无应答，稍后重试");
+            } else if (bkl_time_now_s() == 0 && bkl_time_sync(90000) != ESP_OK) {
+                ESP_LOGW(TAG, "时间无效，暂不连接 MQTT");
+            } else {
+                /* 遗嘱的 ts 是连接时刻；生成失败就不建连，否则异常断电后无法转离线。 */
+                size_t will_len = 0;
+                esp_err_t werr = build_status_payload(false, s_status_scratch,
+                                                      sizeof(s_status_scratch), &will_len);
+                if (werr != ESP_OK) {
+                    ESP_LOGW(TAG, "无法生成遗嘱载荷（%s），稍后重试",
+                             esp_err_to_name(werr));
+                } else {
+                    const bkl_mqtt_config_t cfg = {
+                        .broker_host = s_cfg.mqtt_host,
+                        .broker_port = s_cfg.mqtt_port,
+                        .client_id = s_cfg.device_id,
+                        .username = s_cfg.mqtt_user,
+                        .password = s_cfg.mqtt_pass,
+                        .use_tls = true,
+                        .will_topic = s_topic_status,
+                        .will_payload = s_status_scratch,
+                        .will_payload_len = will_len,
+                    };
+                    esp_err_t err = bkl_mqtt_connect(&cfg);
+                    if (err == ESP_OK) {
+                        if (publish_status(true) == ESP_OK) {
+                            s_last_status_s = bkl_time_now_s();
+                        }
+                    } else {
+                        ESP_LOGW(TAG, "MQTT 连接失败（%s），稍后重试",
+                                 esp_err_to_name(err));
+                    }
+                }
+            }
+        } else {
+            /* protocol.md §6：status retained，上线即发，之后每 5 分钟刷新。 */
+            int64_t now_s = bkl_time_now_s();
+            if (now_s > 0 &&
+                (s_last_status_s == 0 || now_s - s_last_status_s >= 300)) {
+                if (publish_status(true) == ESP_OK) {
+                    s_last_status_s = now_s;
+                }
+            }
+        }
+        /* 未连接时更频繁地重试，模组短暂醒来的窗口更容易被抓住；
+         * 已连接时用 10 s 粒度，保证 5 分钟刷新不会拖过久。 */
+        vTaskDelay(pdMS_TO_TICKS(bkl_mqtt_connected() ? 10000 : 5000));
+    }
+}
+
+static void sample_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS((uint32_t)CONFIG_BKL_SAMPLE_INTERVAL_S * 1000));
+
+        bkl_gnss_fix_t fix;
+        esp_err_t err = bkl_gnss_read(&fix);
+        s_gps_fix = err == ESP_OK && fix.valid;
+        if (!s_gps_fix) {
+            continue;
+        }
+
+        bkl_point_t p = fix.sample;
+        if (p.ts_s == 0) {
+            p.ts_s = bkl_time_now_s();
+        }
+        if (p.ts_s == 0) {
+            continue;
+        }
+
+        uint32_t seq = 0;
+        if (bkl_seq_next(&seq) != ESP_OK) {
+            ESP_LOGE(TAG, "采样取 seq 失败，丢弃本点");
+            continue;
+        }
+        p.seq = seq;
+        if (bkl_ringbuf_push(&s_ring, &p) != 0) {
+            ESP_LOGW(TAG, "ringbuf 满，丢弃 seq=%u", (unsigned)seq);
+        }
+    }
+}
+
+static void upload_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        if (!bkl_mqtt_connected()) {
+            continue;
+        }
+        int64_t now_s = bkl_time_now_s();
+        if (now_s == 0) {
+            continue;
+        }
+
+        uint32_t sent = 0;
+        bkl_upload_result_t r =
+            bkl_uploader_step(&s_uploader, now_s, s_scratch, sizeof(s_scratch), &sent);
+        if (r == BKL_UPLOAD_SENT) {
+            ESP_LOGI(TAG, "telemetry 已发送 %u 条", (unsigned)sent);
+        } else if (r == BKL_UPLOAD_ERROR) {
+            ESP_LOGW(TAG, "telemetry 发送失败，进入退避");
+        }
+    }
 }
 
 #ifdef CONFIG_BKL_SELFTEST_ON_BOOT
 static void run_selftest(void)
 {
-    /* 只在自检编译时占 4 KB；关闭自检时不进 .bss。 */
-    static char scratch[4096];
     int64_t base_ts = 1793000000; /* 固定时间戳，便于对照日志 */
     for (uint32_t i = 0; i < 3; i++) {
         bkl_point_t p = {
@@ -118,7 +303,8 @@ static void run_selftest(void)
     }
 
     uint32_t sent = 0;
-    bkl_upload_result_t r = bkl_uploader_step(&s_uploader, base_ts + 30, scratch, sizeof(scratch), &sent);
+    bkl_upload_result_t r =
+        bkl_uploader_step(&s_uploader, base_ts + 30, s_scratch, sizeof(s_scratch), &sent);
     ESP_LOGI(TAG, "自检结果：%d，发送 %u 条，缓冲剩余 %u 条",
              (int)r, (unsigned)sent, (unsigned)bkl_ringbuf_count(&s_ring));
     if (r != BKL_UPLOAD_SENT || sent != 3 || bkl_ringbuf_count(&s_ring) != 0) {
@@ -138,39 +324,59 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(err);
 
-    char device_id[32];
-    load_device_id(device_id, sizeof(device_id));
+    bkl_dev_config_t dev_cfg;
+    esp_err_t cfg_err = bkl_dev_config_load(&dev_cfg);
+    if (cfg_err != ESP_OK) {
+        ESP_LOGE(TAG, "NVS 设备配置缺失或不完整（%s），请先运行 scripts/provision-device.py",
+                 esp_err_to_name(cfg_err));
+        return;
+    }
+    s_cfg = dev_cfg;
+
+    esp_err_t seq_err = bkl_seq_init();
+    if (seq_err != ESP_OK) {
+        ESP_LOGE(TAG, "seq 持久化未就绪（%s），停止启动", esp_err_to_name(seq_err));
+        return;
+    }
+
+    s_ring_lock = xSemaphoreCreateMutex();
+    if (s_ring_lock == NULL) {
+        ESP_LOGE(TAG, "ringbuf 互斥锁创建失败");
+        return;
+    }
 
     bkl_ringbuf_io_t io = {
         .write = ram_write,
         .read = ram_read,
-        .ctx = s_selftest_records,
-        .capacity = (uint32_t)sizeof(s_selftest_records),
+        .ctx = s_records,
+        .capacity = (uint32_t)sizeof(s_records),
+        .lock = ring_lock,
+        .unlock = ring_unlock,
+        .lock_ctx = s_ring_lock,
     };
     if (bkl_ringbuf_init(&s_ring, &io, sizeof(bkl_point_t)) != 0) {
         ESP_LOGE(TAG, "ringbuf 初始化失败");
         return;
     }
-    ESP_LOGW(TAG, "ringbuf 使用 RAM 后端（%d 条），休眠即丢失；M1 换成 track 分区上的 LittleFS",
-             BKL_SELFTEST_RECORDS);
-
-    const int64_t now_s = (int64_t)time(NULL);
+    ESP_LOGW(TAG, "ringbuf 使用 RAM 后端（%d 条），休眠即丢失；M1b 换 LittleFS",
+             BKL_RING_RECORDS);
 
     /*
      * uploader 只保存指针，因此主题必须放在静态缓冲里，
      * 不能传给栈上的临时数组。
      */
-    static char s_topic_telemetry[64];
     snprintf(s_topic_telemetry, sizeof(s_topic_telemetry),
-             "v1/device/%s/telemetry", device_id);
+             "v1/device/%s/telemetry", dev_cfg.device_id);
+    snprintf(s_topic_status, sizeof(s_topic_status),
+             "v1/device/%s/status", dev_cfg.device_id);
 
-    if (bkl_uploader_init(&s_uploader, device_id, BKL_FIRMWARE_VERSION,
+    if (bkl_uploader_init(&s_uploader, dev_cfg.device_id, BKL_FIRMWARE_VERSION,
                           s_topic_telemetry, make_transport(),
                           &s_ring, 10) != 0) {
         ESP_LOGE(TAG, "uploader 初始化失败");
         return;
     }
-    ESP_LOGI(TAG, "上报主题 %s（当前时间 %lld）", s_topic_telemetry, (long long)now_s);
+    ESP_LOGI(TAG, "上报主题 %s", s_topic_telemetry);
 
 #ifdef CONFIG_BKL_SELFTEST_ON_BOOT
     run_selftest();
@@ -180,14 +386,14 @@ void app_main(void)
     if (bkl_power_init() != ESP_OK) {
         ESP_LOGW(TAG, "电源管理未就绪");
     }
-    if (bkl_at_init(1, 17, 16, 115200) != ESP_OK) {
+    if (bkl_at_init(1, 4, 17, 115200) != ESP_OK) {
         ESP_LOGW(TAG, "AT 引擎未就绪（无法连接模组）");
     }
     if (bkl_gnss_init() != ESP_OK) {
         ESP_LOGW(TAG, "GNSS 未就绪");
     }
     bkl_ble_identity_t ble_id = {
-        .device_id = device_id,
+        .device_id = dev_cfg.device_id,
         .model = CONFIG_BKL_DEVICE_MODEL,
         .firmware = BKL_FIRMWARE_VERSION,
     };
@@ -212,12 +418,31 @@ void app_main(void)
     }
 #endif
 
-    ESP_LOGW(TAG, "M0 骨架：采样/AT/GNSS/BLE 均为桩实现，见 docs/roadmap.md 的 M1");
+    /* 时间门放在外设初始化之后：网络时间不可用时不要拖慢 BLE/NFC/提示音。
+     * MQTT 连接路径会用更长的预算重试（见 modem_mqtt）。 */
+    if (bkl_at_ready()) {
+        esp_err_t time_err = bkl_time_sync(10000);
+        if (time_err == ESP_OK) {
+            ESP_LOGI(TAG, "time valid %ld", (long)bkl_time_now_s());
+        } else {
+            ESP_LOGW(TAG, "time invalid（%s），TLS/MQTT 不应启动", esp_err_to_name(time_err));
+        }
+    } else {
+        ESP_LOGW(TAG, "AT 未就绪，跳过时间同步");
+    }
 
-    /* 骨架阶段只保持存活并定期打点，便于确认看门狗与睡眠未误触发。 */
+    ESP_LOGI(TAG, "任务已启动：MQTT 连接 / GNSS 采样 / 批量上报");
+
+    if (xTaskCreate(connect_task, "bkl_mqtt", 4096, NULL, 5, NULL) != pdPASS ||
+        xTaskCreate(sample_task, "bkl_sample", 4096, NULL, 5, NULL) != pdPASS ||
+        xTaskCreate(upload_task, "bkl_upload", 4096, NULL, 5, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "无法创建采样/上报任务");
+    }
+
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(60000));
-        ESP_LOGI(TAG, "心跳：缓冲 %u 条，丢弃累计 %u",
+        ESP_LOGI(TAG, "心跳：mqtt=%d gnss=%d 缓冲 %u 条，丢弃累计 %u",
+                 bkl_mqtt_connected() ? 1 : 0, s_gps_fix ? 1 : 0,
                  (unsigned)bkl_ringbuf_count(&s_ring),
                  (unsigned)bkl_ringbuf_dropped(&s_ring));
     }
