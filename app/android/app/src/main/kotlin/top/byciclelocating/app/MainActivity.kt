@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import com.amap.api.location.AMapLocationClient
 import com.amap.api.maps.MapsInitializer
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -57,6 +58,8 @@ class MainActivity : FlutterActivity() {
                     check(mapStatus() == "ready") { "高德地图尚未启用" }
                     MapsInitializer.updatePrivacyShow(applicationContext, true, true)
                     MapsInitializer.updatePrivacyAgree(applicationContext, true)
+                    AMapLocationClient.updatePrivacyShow(applicationContext, true, true)
+                    AMapLocationClient.updatePrivacyAgree(applicationContext, true)
                     activeMap?.dispose()
                     return AmapPlatformView(context, viewId, messenger, ::onMapDisposed).also { view ->
                         activeMap = view
