@@ -82,10 +82,11 @@ menu "自行车定位设备"
     config BKL_AUDIO_AMPLITUDE
         int "提示音峰值幅度（0–32767）"
         range 0 32767
-        default 8000
+        default 2000
         help
-            相对满量程的峰值。默认约 -12 dBFS：户外能听清但不至于刺耳；
-            装壳后按实测调，别一上来给 32767。
+            相对满量程的峰值。2000 是 3V3 功放供电下实测不触发 Brownout 的安全值；
+            8000 会在播放瞬间拉低 3V3 并触发 BOD。量产优先把功放 VCC 改接 5V，
+            再按实测音量上调。
 
     config BKL_AUDIO_SELFTEST_ON_BOOT
         bool "开机播放一次找车提示音"
